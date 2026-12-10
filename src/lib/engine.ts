@@ -25,6 +25,10 @@ export type ServerRow = {
   bundle_id?: string
   /** Its Lightsail plan's price, US$ a month (servers the deployer made). */
   price_usd?: number
+  /** Services on it live under <name>.<domain> (1.avro.site); '' = the base domain from Settings. */
+  domain?: string
+  /** 1 = the base domain's wildcard also points here, so <name>.<base domain> keeps working. */
+  base_alias?: number
 }
 
 export type RunResult = { code: number; output: string }
@@ -122,9 +126,41 @@ export const sshStreamRunner: StreamRunner = async (server, args, stdin, onStder
 }
 
 // ── Simulated engine for local development and tests ─────────────────────────
-export type FakeClub = { kind?: 'app' | 'postgres' | 'minio'; registryUser?: string; project?: string; links?: string[]; s3Links?: string[]; buckets?: Map<string, boolean>; predeploy?: string; password?: string; readOnly?: boolean; jobsPaused?: boolean; state: string; image: string; domains: string; db?: Buffer; files?: Map<string, Buffer>; secrets?: Record<string, string>; staged?: { db: Buffer; files: Map<string, Buffer>; secrets: Record<string, string> } }
+export type FakeClub = { kind?: 'app' | 'postgres' | 'minio'; registryUser?: string; project?: string; links?: string[]; s3Links?: string[]; buckets?: Map<string, boolean>; predeploy?: string; password?: string; readOnly?: boolean; jobsPaused?: boolean; jobsPausedForMove?: boolean; serverId?: number; state: string; image: string; domains: string; db?: Buffer; files?: Map<string, Buffer>; secrets?: Record<string, string>; staged?: { db: Buffer; files: Map<string, Buffer>; secrets: Record<string, string> } }
 const g = globalThis as unknown as { __fakeClubs?: Map<string, FakeClub>; __fakeFail?: Set<string>; __fakeCalls?: { args: string[]; stdin?: string }[] }
 export const fakeClubs = () => (g.__fakeClubs ??= new Map())
+// A name lives on one server, except while a project moves: then the same name
+// is on two. fakeClubs() keeps each name's first server; the other copy is here.
+const gs = globalThis as unknown as { __fakeOther?: Map<string, FakeClub>; __fakeForwards?: Map<number, string[]> }
+const fakeOther = () => (gs.__fakeOther ??= new Map<string, FakeClub>())
+/** Tests: the lines each simulated server got from clubctl forwards. */
+export const fakeForwards = () => (gs.__fakeForwards ??= new Map<number, string[]>())
+/** The simulated service called name on that server. */
+export function fakeClubOn(serverId: number, name: string): FakeClub | undefined {
+  const c = fakeClubs().get(name)
+  if (c && (c.serverId === undefined || c.serverId === serverId)) return c
+  return fakeOther().get(`${serverId}:${name}`)
+}
+function putFakeClub(serverId: number, name: string, c: FakeClub) {
+  c.serverId = serverId
+  const main = fakeClubs().get(name)
+  if (!main || main.serverId === undefined || main.serverId === serverId) fakeClubs().set(name, c)
+  else fakeOther().set(`${serverId}:${name}`, c)
+}
+function dropFakeClub(serverId: number, name: string) {
+  const main = fakeClubs().get(name)
+  if (main && (main.serverId === undefined || main.serverId === serverId)) {
+    fakeClubs().delete(name)
+    // The copy on another server (if any) becomes the name's main entry.
+    const other = [...fakeOther().entries()].find(([k]) => k.endsWith(`:${name}`))
+    if (other) { fakeOther().delete(other[0]); fakeClubs().set(name, other[1]) }
+  } else fakeOther().delete(`${serverId}:${name}`)
+}
+function fakeClubsOn(serverId: number): [string, FakeClub][] {
+  const mine = [...fakeClubs().entries()].filter(([, c]) => c.serverId === undefined || c.serverId === serverId)
+  const other = [...fakeOther().entries()].filter(([k]) => k.startsWith(`${serverId}:`)).map(([k, c]) => [k.slice(k.indexOf(':') + 1), c] as [string, FakeClub])
+  return [...mine, ...other]
+}
 /** Tests: make the next call of a command fail, e.g. fakeFailures().add('upgrade'). */
 export const fakeFailures = () => (g.__fakeFail ??= new Set())
 export const fakeCalls = () => (g.__fakeCalls ??= [])
@@ -132,9 +168,12 @@ const gm = globalThis as unknown as { __fakeMissing?: Set<string> }
 /** Tests: images the simulated VM can't pull (restore-apply answers 3 until image-load). */
 export const fakeMissingImages = () => (gm.__fakeMissing ??= new Set())
 
-export const fakeRunner: Runner = async (_server, args, stdin, onOutput) => {
+export const fakeRunner: Runner = async (server, args, stdin, onOutput) => {
   const [cmd, name, a, b] = args
-  const clubs = fakeClubs()
+  const sid = server?.id ?? 0
+  const at = (n: string) => fakeClubOn(sid, n)
+  const put = (n: string, c: FakeClub) => putFakeClub(sid, n, c)
+  const clubs = { get: at, has: (n: string) => !!at(n), set: put, delete: (n: string) => dropFakeClub(sid, n), get size() { return fakeClubsOn(sid).length }, values: () => fakeClubsOn(sid).map(([, c]) => c), entries: () => fakeClubsOn(sid) }
   fakeCalls().push({ args, stdin })
   const say = (s: string) => { onOutput?.(s + '\n'); return s + '\n' }
   let output = ''
@@ -286,6 +325,7 @@ export const fakeRunner: Runner = async (_server, args, stdin, onOutput) => {
       c.db = c.staged.db; c.files = c.staged.files; c.secrets = { ...c.secrets, ...c.staged.secrets }; c.image = a
       if (c.buckets) { try { c.buckets = new Map((JSON.parse(c.db.toString('utf8')) as { buckets: { name: string; public: boolean }[] }).buckets.map((x) => [x.name, x.public])) } catch { /* keeps the list */ } }
       if (b === 'copy') c.jobsPaused = true
+      if (b === 'move' && !c.jobsPaused && c.kind === undefined) { c.jobsPaused = true; c.jobsPausedForMove = true }
       delete c.staged
       return { code: 0, output: say(`==> Restored ${name} (now on ${a}, ${c.state})`) }
     }
@@ -301,6 +341,26 @@ export const fakeRunner: Runner = async (_server, args, stdin, onOutput) => {
       const c = clubs.get(name)
       if (!c) return { code: 1, output: say(`clubctl: no such club: ${name}`) }
       return { code: 0, output: c.domains.split(',').map((d: string) => say(`${d}: has a certificate`)).join('') + say('Nothing to do') }
+    }
+    case 'features':
+      return { code: 0, output: 'forwards\nretire\njobs-resume\nrestore-move\n' }
+    case 'forwards': {
+      const lines = (stdin ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
+      if (lines.some((l) => !/^(redirect|proxy) \S+ \S+$/.test(l))) return { code: 1, output: say('clubctl: bad forward line') }
+      fakeForwards().set(sid, lines)
+      return { code: 0, output: say(`==> ${lines.length} address(es) passed on for services that moved away`) }
+    }
+    case 'retire': {
+      const c = clubs.get(name)
+      if (!c) return { code: 1, output: say(`clubctl: no such club: ${name}`) }
+      c.state = 'moved'; c.domains = ''
+      return { code: 0, output: say(`==> Stopped ${name} here: it runs on another server now`) }
+    }
+    case 'jobs-resume': {
+      const c = clubs.get(name)
+      if (!c) return { code: 1, output: say(`clubctl: no such club: ${name}`) }
+      if (c.jobsPausedForMove) { c.jobsPaused = false; c.jobsPausedForMove = false }
+      return { code: 0, output: say(`==> Background jobs of ${name} run again`) }
     }
     case 'logs':
       return { code: 0, output: `(simulated) ▲ Next.js 15\n   - Local: http://localhost:3000\n ✓ Ready\n` }
@@ -375,9 +435,9 @@ export function parseFrames(buf: Buffer): { kind: string; arg: string; path: str
   }
 }
 
-export const fakeStreamRunner: StreamRunner = async (_server, args, stdin, onStderr) => {
+export const fakeStreamRunner: StreamRunner = async (server, args, stdin, onStderr) => {
   const [cmd, name, a] = args
-  const c = fakeClubs().get(name)
+  const c = fakeClubOn(server?.id ?? 0, name)
   fakeCalls().push({ args })
   const data = (b: Buffer | string, code = 0, stderr = '') => {
     if (stderr) onStderr?.(stderr)

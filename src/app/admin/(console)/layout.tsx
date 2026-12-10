@@ -1,5 +1,5 @@
 import { BrandLogo } from '@/components/BrandLogo'
-import { SideNav, TabBar, TopCrumbs } from '@/components/SideNav'
+import { SideNav, TabBar, TopActions, TopCrumbs } from '@/components/SideNav'
 import { Icon } from '@/components/Icon'
 import { requireAdmin } from '@/lib/auth'
 import { accessChip, canSeeSite, pagesFor } from '@/lib/access'
@@ -42,12 +42,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
           <div className="spacer" />
           {admin.role !== 'owner' && <span className="env-pill role" title="What you can see and do is set by an owner under People">{accessChip(admin)}</span>}
           {practice && <span className="env-pill" title="DEPLOYER_FAKE_ENGINE is on: nothing is really deployed">Practice mode</span>}
+          <TopActions canCreate={admin.role === 'owner'} />
         </header>
         <main className="main">
           {children}
         </main>
       </div>
-      <TabBar down={down} email={admin.email} signOut={signOut} pages={pages} sitesLabel={sitesLabel} extra={extra} />
+      <TabBar down={down} email={admin.email} role={accessChip(admin)} signOut={signOut} pages={pages} />
     </div>
   )
 }

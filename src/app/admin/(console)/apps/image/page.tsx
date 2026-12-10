@@ -6,6 +6,7 @@ import { listProjects } from '@/lib/projects'
 import { linkableIn } from '@/lib/services'
 import { clubCount, listServers } from '@/lib/clubs'
 import { getSettings } from '@/lib/settings'
+import { newServiceDomain } from '@/lib/addresses'
 import { ActionForm } from '@/components/ActionForm'
 import { ProjectChoice } from '@/components/ProjectChoice'
 import { createImageAppAction } from '../actions'
@@ -20,6 +21,7 @@ export default async function NewImageAppPage({ searchParams }: { searchParams: 
   const admin = await requireAdmin()
   const owner = isOwner(admin)
   const settings = getSettings()
+  const suffix = await newServiceDomain(asked, true)
   const servers = listServers()
   const serverName = new Map(servers.map((s) => [s.id, s.name]))
   const projects = listProjects().filter((p) => canBuildInProject(admin, p.id)).map((p) => ({
@@ -52,7 +54,7 @@ export default async function NewImageAppPage({ searchParams }: { searchParams: 
               <label htmlFor="name">Name</label>
               <div className="input-row">
                 <input id="name" name="name" type="text" required pattern="[a-z][a-z0-9\-]{1,30}" maxLength={31} placeholder="shop-cache" autoCapitalize="none" spellCheck={false} />
-                <span className="suffix">.{settings.baseDomain}</span>
+                <span className="suffix">.{suffix}</span>
               </div>
               <div className="help">Other services in the project reach it by this name. Lowercase letters, digits and hyphens.</div>
             </div>

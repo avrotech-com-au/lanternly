@@ -1,9 +1,10 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '@/components/Icon'
-import { LANES, NODE_H, NODE_W, edgePath, isDataKind, laneOf, layoutCanvas, type CanvasKind, type CanvasNode } from '@/lib/projectCanvas'
+import { LANES, NODE_H, NODE_W, edgePath, isDataKind, isDoubleTap, laneOf, layoutCanvas, type CanvasKind, type CanvasNode, type CanvasTap } from '@/lib/projectCanvas'
 
 const KIND_ICON: Record<CanvasKind, 'globe' | 'rocket' | 'box' | 'db' | 'bucket'> = { site: 'globe', app: 'rocket', image: 'box', db: 'db', s3: 'bucket' }
 
@@ -36,6 +37,20 @@ export function ProjectCanvas({ nodes }: { nodes: CanvasNode[] }) {
     window.history.replaceState(null, '', `#service-${encodeURIComponent(n.name)}`)
   }
 
+  // Click a box to pick it; click it again straight away (double-click, or double-tap on a phone) to open its page.
+  const router = useRouter()
+  const lastTap = useRef<CanvasTap | null>(null)
+  const tap = (n: CanvasNode) => {
+    const now = Date.now()
+    if (isDoubleTap(lastTap.current, n.id, now)) {
+      lastTap.current = null
+      router.push(n.href)
+      return
+    }
+    lastTap.current = { id: n.id, at: now }
+    choose(n)
+  }
+
   const s = byId.get(sel) ?? ordered[0]
   if (!s) return null
   const uses = s.uses.map((id) => byId.get(id)).filter((n): n is CanvasNode => !!n)
@@ -63,7 +78,7 @@ export function ProjectCanvas({ nodes }: { nodes: CanvasNode[] }) {
           {nodes.map((n) => {
             const p = layout.pos[n.id]
             return (
-              <button key={n.id} type="button" className={`pc-node${n.id === s.id ? ' on' : ''}`} style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H }} onClick={() => choose(n)} aria-pressed={n.id === s.id}>
+              <button key={n.id} type="button" className={`pc-node${n.id === s.id ? ' on' : ''}`} style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H }} onClick={() => tap(n)} aria-pressed={n.id === s.id} title="Double-click to open">
                 <span className="pc-node-top">
                   <span className={`pc-k pc-k-${n.kind}`}><Icon name={KIND_ICON[n.kind]} size={15} /></span>
                   <span className="pc-node-name">
@@ -88,7 +103,7 @@ export function ProjectCanvas({ nodes }: { nodes: CanvasNode[] }) {
             <div key={label}>
               <div className="pc-phone-lane">{label}</div>
               {inLane.map((n) => (
-                <button key={n.id} type="button" className={`pc-phone-row${n.id === s.id ? ' on' : ''}`} onClick={() => choose(n)} aria-pressed={n.id === s.id}>
+                <button key={n.id} type="button" className={`pc-phone-row${n.id === s.id ? ' on' : ''}`} onClick={() => tap(n)} aria-pressed={n.id === s.id}>
                   <span className={`pc-k pc-k-${n.kind}`}><Icon name={KIND_ICON[n.kind]} size={15} /></span>
                   <span className="pc-node-name"><strong>{n.displayName}</strong><small>{n.url ?? n.inside}{n.uses.length ? ` · uses ${n.uses.map((id) => byId.get(id)?.name).filter(Boolean).join(', ')}` : ''}</small></span>
                   <Status node={n} />
@@ -131,7 +146,7 @@ export function ProjectCanvas({ nodes }: { nodes: CanvasNode[] }) {
           <Link className="btn primary pc-go" href={s.href}>Open service <Icon name="chevron" size={14} /></Link>
           {s.url && <a className="btn" href={`https://${s.url}`} target="_blank" rel="noreferrer"><Icon name="ext" size={14} /> Visit</a>}
         </div>
-        <p className="help" style={{ margin: 0 }}>Deploys, logs, settings and backups are on the service page.</p>
+        <p className="help" style={{ margin: 0 }}>Deploys, logs, settings and backups are on the service page. Double-click a box (double-tap on a phone) to open it straight away.</p>
       </aside>
     </div>
   )

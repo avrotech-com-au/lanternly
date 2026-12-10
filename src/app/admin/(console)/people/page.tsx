@@ -33,7 +33,7 @@ export default async function PeoplePage() {
       <div className="page-head">
         <div><h1>People</h1><p className="muted">Who can sign in to the deployer, and which sites and projects they can see. Changes apply straight away.</p></div>
         <Toolbar>
-          <Popup label="Invite someone" short="Invite" title="Invite someone" icon="plus" primary panel sticky
+          <Popup label="Invite someone" short="Invite" title="Invite someone" icon="plus" primary panel sticky hash="invite"
             subtitle="They get a link that works once, for 72 hours, to pick a password and set up two-step sign-in.">
             <ActionForm action={invitePersonAction} submit="Invite" busy="Inviting…">
               <div className="grid cols-2">
@@ -48,25 +48,26 @@ export default async function PeoplePage() {
       </div>
 
       <div className="card">
-        <div className="table-wrap"><table>
+        <div className="table-wrap"><table className="pc">
           <thead><tr><th>Person</th><th>Role</th><th>Can see</th><th>Two-step</th><th>Last signed in</th><th></th></tr></thead>
           <tbody>{people.map((p) => {
             const self = p.id === me.id
             return (
               <tr key={p.id}>
-                <td>
+                <td className="pc-title">
                   <strong>{p.name || p.email}</strong>{self && <span className="badge" style={{ marginLeft: 6 }}>you</span>}
                   {p.name && <div className="muted small">{p.email}</div>}
                 </td>
-                <td>
+                <td className="pc-break" aria-hidden="true" />
+                <td data-label="Role">
                   <span className={`badge ${ROLE_TONE[p.role]}`}>{roleLabel(p.role)}</span>
                   {p.suspended && <span className="badge bad" style={{ marginLeft: 6 }}>suspended</span>}
                   {p.invited && <span className={`badge ${expired(p.inviteExpiresAt) ? 'bad' : 'warn'}`} style={{ marginLeft: 6 }}>{expired(p.inviteExpiresAt) ? 'invite expired' : 'invited'}</span>}
                 </td>
-                <td className="small wrap" style={{ maxWidth: 340 }}>{accessSummary(p, (id) => nameOf.get(id), (id) => projectName.get(id))}</td>
-                <td>{p.invited ? <span className="muted">–</span> : p.totpConfirmed ? <span className="badge ok">On</span> : <span className="badge warn">Not set up yet</span>}</td>
-                <td className="muted">{p.invited ? `Invited by ${p.invitedBy || 'an owner'}` : fmtTime(p.lastSignInAt) || 'Not yet'}</td>
-                <td style={{ textAlign: 'right' }}>
+                <td className="small wrap" style={{ maxWidth: 340 }} data-label="Can see">{accessSummary(p, (id) => nameOf.get(id), (id) => projectName.get(id))}</td>
+                <td data-label="Two-step">{p.invited ? <span className="muted">–</span> : p.totpConfirmed ? <span className="badge ok">On</span> : <span className="badge warn">Not set up yet</span>}</td>
+                <td className="muted" data-label="Last signed in">{p.invited ? `Invited by ${p.invitedBy || 'an owner'}` : fmtTime(p.lastSignInAt) || 'Not yet'}</td>
+                <td className="pc-act" style={{ textAlign: 'right' }}>
                   <Popup label="Edit" title={p.name || p.email} subtitle={p.name ? p.email : undefined} icon="edit" panel sticky={p.invited}>
                     <ActionForm action={savePersonAction} submit="Save access" busy="Saving…">
                       <input type="hidden" name="id" value={p.id} />

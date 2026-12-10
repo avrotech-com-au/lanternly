@@ -32,6 +32,12 @@ export async function startNode() {
   } catch (err) {
     console.error('[deployer] could not start the database watch:', (err as Error).message)
   }
+  try {
+    const { startMoveTimers } = await import('./lib/moves')
+    startMoveTimers()
+  } catch (err) {
+    console.error('[deployer] could not start the project move timers:', (err as Error).message)
+  }
   // Each plugin's timers (AWS: costs and making servers; Avrosphere: the AI assistant).
   const { startPlugins } = await import('./plugins/server')
   await startPlugins()

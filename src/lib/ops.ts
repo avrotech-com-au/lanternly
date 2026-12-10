@@ -1,6 +1,6 @@
 import { db, now } from './db'
 import { decryptJson, encryptJson, randomToken } from './crypto'
-import { clubDomains } from './clubEnv'
+import { serviceDomains } from './addresses'
 import { deleteClubRow, getClub, getServer, isApp, isPostgres, isStorage, listClubs, recordClubVersion, updateClub, type Club, type ClubStatus } from './clubs'
 import { clearBucketLinks, linksToDb } from './projects'
 import { bucketLines, storageLines } from './storage/service'
@@ -14,11 +14,12 @@ import { getSettings } from './settings'
 import { backupFinished } from './backups/alerts'
 import { getBackup, type BackupKind } from './backups/records'
 import { backupsReady, expireRemovedSite, runBackup, runRestore } from './backups/run'
+import { leadService, recoverInterruptedMoves, runMovePhase, type Move, type MovePhase } from './moves'
 
 // Every change to a site is an "operation": queued here, run one at a time by
 // an in-process worker, with clubctl's output kept as its log.
 
-export type OpKind = 'create' | 'configure' | 'upgrade' | 'pause' | 'resume' | 'remove' | 'backup' | 'restore' | 'site-build' | 'deploy' | 'https' | 'project' | 'rotate' | 'buckets'
+export type OpKind = 'create' | 'configure' | 'upgrade' | 'pause' | 'resume' | 'remove' | 'backup' | 'restore' | 'site-build' | 'deploy' | 'https' | 'project' | 'rotate' | 'buckets' | 'move'
 export type OpStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
 
 export type Operation = {
@@ -60,7 +61,7 @@ const toOp = (r: OpRow): Operation => ({
 
 export const OP_LABELS: Record<OpKind, string> = {
   create: 'Create', configure: 'Apply settings', upgrade: 'Upgrade', pause: 'Pause', resume: 'Resume', remove: 'Remove', backup: 'Back up', restore: 'Restore', 'site-build': 'Build site', deploy: 'Deploy', https: 'Retry HTTPS',
-  project: 'Join project network', rotate: 'New password or key', buckets: 'Update buckets',
+  project: 'Join project network', rotate: 'New password or key', buckets: 'Update buckets', move: 'Move to another server',
 }
 
 export function enqueue(club: Club, kind: OpKind, createdBy: string, payload: Payload = {}, batch = ''): Operation {
@@ -85,7 +86,35 @@ export function listOperations(opts: { clubId?: number; limit?: number } = {}): 
 }
 /** A club can't take a second change while one is queued or running. */
 export function hasPendingOperation(clubId: number): boolean {
-  return !!db().prepare("SELECT 1 FROM operations WHERE club_id = ? AND status IN ('queued', 'running') LIMIT 1").get(clubId)
+  if (db().prepare("SELECT 1 FROM operations WHERE club_id = ? AND status IN ('queued', 'running') LIMIT 1").get(clubId)) return true
+  // A project that is copying to or switching to another server takes no other changes.
+  return !!db().prepare("SELECT 1 FROM moves m JOIN clubs c ON c.project_id = m.project_id WHERE c.id = ? AND m.status IN ('copying', 'switching') LIMIT 1").get(clubId)
+}
+
+/**
+ * Queues a restart (configure) so a service picks up changed settings or
+ * addresses. Unlike other changes this doesn't wait for the service to be
+ * idle: clubctl reads the addresses when the restart runs, so it goes in the
+ * queue behind whatever is running. Skipped only when a restart is already
+ * queued (it will see the same settings) or the project is moving (the move
+ * gives every service its addresses).
+ */
+export function queueRestart(club: Club, by: string): 'queued' | 'already' | 'moving' {
+  if (db().prepare("SELECT 1 FROM operations WHERE club_id = ? AND kind = 'configure' AND status = 'queued' LIMIT 1").get(club.id)) return 'already'
+  if (db().prepare("SELECT 1 FROM moves m JOIN clubs c ON c.project_id = m.project_id WHERE c.id = ? AND m.status IN ('copying', 'switching') LIMIT 1").get(club.id)) return 'moving'
+  enqueue(club, 'configure', by)
+  return 'queued'
+}
+
+/** Queues one phase of a project move, filed under the project's first service (batch "move-<id>"). */
+export function queueMovePhase(move: Pick<Move, 'id' | 'projectId'>, phase: MovePhase, createdBy: string): Operation | null {
+  const lead = leadService(move.projectId)
+  if (!lead) return null
+  return enqueue(lead, 'move', createdBy, { moveId: move.id, phase }, `move-${move.id}`)
+}
+/** A phase of that move is queued or running. */
+export function hasQueuedMove(moveId: number): boolean {
+  return !!db().prepare("SELECT 1 FROM operations WHERE batch = ? AND status IN ('queued', 'running') LIMIT 1").get(`move-${moveId}`)
 }
 export const newBatch = () => randomToken(9)
 
@@ -111,6 +140,7 @@ export function recoverInterrupted() {
       .run(now(), '\n!! The deployer restarted while this was running. Check the site and run it again if needed.\n', r.id)
     if (r.club_id && (r.kind === 'create' || r.kind === 'remove')) updateClub(r.club_id, { status: 'failed' })
   }
+  recoverInterruptedMoves()
 }
 
 async function drain() {
@@ -154,8 +184,9 @@ async function runOne(row: OpRow): Promise<boolean> {
   const platform = getSettings()
   const run = runner()
   const out = (chunk: string) => appendLog(row.id, chunk)
-  const domains = clubDomains(club, platform.baseDomain).join(',')
+  const domains = serviceDomains(club).join(',')
   if (row.kind === 'project') return projectSet(server, club, out)
+  if (row.kind === 'move') return runMovePhase(Number(payload.moveId), payload.phase as MovePhase, row.created_by, out)
   if (isPostgres(club)) return runPgOne(row, club, server, payload, out)
   if (isStorage(club)) return runS3One(row, club, server, payload, domains, out)
   if (isApp(club)) return runAppOne(row, club, server, payload, domains, out)
@@ -464,8 +495,8 @@ async function runS3One(row: OpRow, club: Club, server: ServerRow, payload: Payl
 function restartUsers(db: Club, by: string, out: (chunk: string) => void) {
   for (const app of appsUsing(db.id)) {
     if (app.status !== 'running' && app.status !== 'paused') continue
-    if (hasPendingOperation(app.id)) { out(`!! ${app.name} is busy; press Save on its settings to restart it with the new values.\n`); continue }
-    enqueue(app, 'configure', by)
+    const r = queueRestart(app, by)
+    if (r === 'moving') { out(`!! ${app.name}'s project is moving; press Save on its settings once the move is done to restart it with the new values.\n`); continue }
     out(`==> ${app.name} restarts to use the database's new values\n`)
   }
 }

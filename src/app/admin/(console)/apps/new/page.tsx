@@ -7,6 +7,7 @@ import { ProjectChoice } from '@/components/ProjectChoice'
 import Link from 'next/link'
 import { clubCount, listServers } from '@/lib/clubs'
 import { getSettings } from '@/lib/settings'
+import { newServiceDomain } from '@/lib/addresses'
 import { ActionForm } from '@/components/ActionForm'
 import { RepoBranchPicker } from '@/components/RepoBranchPicker'
 import { github, githubConfigured, type Repo } from '@/lib/apps/github'
@@ -22,6 +23,7 @@ export default async function NewAppPage({ searchParams }: { searchParams: Promi
   const admin = await requireAdmin()
   const owner = isOwner(admin)
   const settings = getSettings()
+  const suffix = await newServiceDomain(asked, true)
   const servers = listServers()
   const serverName = new Map(servers.map((s) => [s.id, s.name]))
   const projects = listProjects().filter((p) => canBuildInProject(admin, p.id)).map((p) => ({
@@ -58,7 +60,7 @@ export default async function NewAppPage({ searchParams }: { searchParams: Promi
               <label htmlFor="name">Web address</label>
               <div className="input-row">
                 <input id="name" name="name" type="text" required pattern="[a-z][a-z0-9\-]{1,30}" maxLength={31} placeholder="my-app" autoCapitalize="none" spellCheck={false} />
-                <span className="suffix">.{settings.baseDomain}</span>
+                <span className="suffix">.{suffix}</span>
               </div>
               <div className="help">Lowercase letters, digits and hyphens. A custom domain can be added once it is running.</div>
             </div>

@@ -6,6 +6,7 @@ import { db, now } from './db'
 
 export const AUDIT_LABELS: Record<string, string> = {
   'sign-in': 'Signed in',
+  'sign-in-remembered': 'Signed in (remember this device)',
   'sign-in-failed': 'Sign-in failed',
   'code-failed': 'Two-step code wrong',
   'sign-out': 'Signed out',
@@ -29,6 +30,8 @@ export const AUDIT_LABELS: Record<string, string> = {
   'restore': 'Restored a backup',
   'restore-copy': 'Copied a backup to a new site',
   'costs': 'Changed costs settings',
+  'railway': 'Changed Railway settings',
+  'synergy': 'Changed Synergy Wholesale settings',
   'monitoring': 'Changed monitoring',
   'viewed-logs': 'Read logs',
   'project': 'Changed a project',

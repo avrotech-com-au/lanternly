@@ -14,6 +14,8 @@ const nextConfig = {
         ],
       },
       { source: '/admin/:path*', headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }] },
+      // The admin app's service worker must never be stale, so a new deploy reaches installed apps at once.
+      { source: '/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache' }] },
     ]
   },
 }

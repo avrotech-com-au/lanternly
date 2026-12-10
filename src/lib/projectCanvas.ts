@@ -108,3 +108,16 @@ export function projectHealth(tones: CanvasTone[]): { label: string; tone: Canva
   if (starting) return { label: `${starting} being created`, tone: 'info' }
   return { label: 'All running', tone: 'ok' }
 }
+
+/** Two clicks or taps on the same service this close together open its page. */
+export const DOUBLE_TAP_MS = 450
+
+export type CanvasTap = { id: number; at: number }
+
+/**
+ * True when this click is the second one on the same service within DOUBLE_TAP_MS.
+ * Counted by hand rather than with `dblclick`, which phones don't send reliably for a double tap.
+ */
+export function isDoubleTap(last: CanvasTap | null, id: number, at: number, ms = DOUBLE_TAP_MS): boolean {
+  return !!last && last.id === id && at - last.at >= 0 && at - last.at <= ms
+}

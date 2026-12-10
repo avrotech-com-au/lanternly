@@ -6,6 +6,8 @@ import { requireAdmin } from '@/lib/auth'
 import { canSeeSite, isOwner } from '@/lib/access'
 import { audit } from '@/lib/audit'
 import { requireOwner } from '@/lib/guards'
+import { watchedVisible } from '@/plugins/server'
+import { getClub } from '@/lib/clubs'
 import { mailReady, sendMail } from '@/lib/mail'
 import { addWatched, alertRecipients, checkSite, cleanSiteUrl, getWatched, refreshStats, removeWatched, runDueChecks, setStatsKey, updateWatched, urlWatched } from '@/lib/monitor'
 import { saveLabels, setSiteLabels } from '@/lib/monitorLabels'
@@ -41,16 +43,21 @@ export async function saveWatchedAction(_prev: FormState, form: FormData): Promi
     if (result.error) return { error: result.error }
     if (result.added.length) await audit(admin, 'monitoring', { detail: `New label${result.added.length === 1 ? '' : 's'} ${result.added.join(', ')}` })
   }
-  if (site.clubId !== null) {
-    // Name and address of a deployer site follow the site itself.
+  // GitHub apps (main address only) take a key for user numbers like sites hosted elsewhere.
+  const club = site.clubId !== null ? getClub(site.clubId) : null
+  const keyable = !club || (club.kind === 'app' && !site.customDomain)
+  const statsKey = keyable ? str(form, 'statsKey') : ''
+  if (statsKey && (statsKey.length < 16 || statsKey.length > 200 || /\s/.test(statsKey))) return { error: 'The key should be 16 or more characters, with no spaces.' }
+  if (site.clubId !== null || site.managedBy) {
+    // Name and address of a deployer site follow the site itself (and a plugin's rows follow the plugin).
     updateWatched(id, { paused })
   } else {
     const url = cleanSiteUrl(str(form, 'url'))
     if (!url) return { error: 'Enter the web address of the site, like https://www.example.com.' }
     if (urlWatched(url, id)) return { error: 'That address is already on the list.' }
-    const statsKey = str(form, 'statsKey')
-    if (statsKey && (statsKey.length < 16 || statsKey.length > 200 || /\s/.test(statsKey))) return { error: 'The key should be 16 or more characters, with no spaces.' }
     updateWatched(id, { name: str(form, 'name').slice(0, 80) || new URL(url).hostname, url, paused })
+  }
+  if (keyable) {
     if (form.get('clearStatsKey') === 'on') setStatsKey(id, '')
     else if (statsKey) {
       setStatsKey(id, statsKey)
@@ -73,7 +80,7 @@ export async function checkNowAction(form: FormData) {
   if (id) {
     // Anyone who can see the site may check it again; outside sites are owners'.
     const site = getWatched(id)
-    if (!site || !(isOwner(admin) || canSeeSite(admin, site.clubId))) return
+    if (!site || !(isOwner(admin) || canSeeSite(admin, site.clubId) || watchedVisible(admin, site))) return
     await checkSite(id, { cert: true, stats: true })
   } else if (isOwner(admin)) await runDueChecks({ force: true })
   revalidatePath('/admin/monitor')
@@ -83,7 +90,7 @@ export async function checkNowAction(form: FormData) {
 export async function removeWatchedAction(form: FormData) {
   const admin = await requireOwner()
   const gone = getWatched(Number(str(form, 'id')))
-  if (!gone) return
+  if (!gone || gone.managedBy) return
   removeWatched(gone.id)
   await audit(admin, 'monitoring', { detail: `Stopped watching ${gone.url}` })
   revalidatePath('/admin/monitor')

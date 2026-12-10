@@ -80,6 +80,13 @@ export const pagesFor = (p: Access) => CONSOLE_PAGES.filter((href) => canUsePage
 /** Where signing in (and opening /admin) lands: Projects, else the first menu page this person can open. */
 export const homePage = (p: Access): string => pagesFor(p)[0] ?? '/admin/account'
 
+/** A phone's browser, from its User-Agent ("Mobi" on iPhone and Android phones) or the Sec-CH-UA-Mobile hint. Tablets aren't phones. */
+export const isPhoneAgent = (userAgent: string | null, chMobile: string | null = null): boolean =>
+  chMobile === '?1' || /Mobi|iPhone/i.test(userAgent ?? '')
+
+/** Phones open on Home (everything one tap away, see admin/home); computers on the home page above. */
+export const startPage = (p: Access, phone: boolean): string => (phone ? '/admin/home' : homePage(p))
+
 /** "Viewer · 3 sites", for the top bar. */
 export function accessChip(p: Access): string {
   if (p.role === 'owner') return 'Owner'

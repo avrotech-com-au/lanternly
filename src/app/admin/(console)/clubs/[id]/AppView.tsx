@@ -2,9 +2,8 @@ import Link from 'next/link'
 import { getServer, isImageApp, listClubVersions, type Club } from '@/lib/clubs'
 import { imageDisplay } from '@/lib/apps/imageRef'
 import { maskedLog } from '@/lib/logs'
-import { clubDomains } from '@/lib/clubEnv'
+import { serviceDomains, subdomainOf } from '@/lib/addresses'
 import { OP_LABELS, listOperations } from '@/lib/ops'
-import { getSettings } from '@/lib/settings'
 import { activeBuild, listBuilds, type AppBuild } from '@/lib/apps/builds'
 import { commitTitle, shaOfImage } from '@/lib/apps/config'
 import { ActionForm } from '@/components/ActionForm'
@@ -32,10 +31,9 @@ const digestOf = (image: string) => (/@sha256:([a-f0-9]{7})/.exec(image)?.[1] ??
 
 /** The page of a site that is an app (built from a GitHub repo + branch). */
 export function AppView({ club, can }: { club: Club; can: { operate: boolean; owner: boolean } }) {
-  const settings = getSettings()
   const server = getServer(club.serverId)
-  const domains = clubDomains(club, settings.baseDomain)
-  const subdomain = `${club.name}.${settings.baseDomain}`
+  const domains = serviceDomains(club)
+  const subdomain = subdomainOf(club)
   const ops = listOperations({ clubId: club.id, limit: 15 })
   const latest = ops[0]
   const opBusy = !!latest && (latest.status === 'queued' || latest.status === 'running')
@@ -226,12 +224,12 @@ export function AppView({ club, can }: { club: Club; can: { operate: boolean; ow
         ) : (
         <div className="card" style={{ marginBottom: 0 }}>
           <h2>Addresses</h2>
-          <table>
+          <table className="pc pc-addr">
             <tbody>
               {domains.map((d, i) => (
                 <tr key={d}>
-                  <td className="wrap"><a href={`https://${d}`} target="_blank" rel="noreferrer">{d}</a>{i === 0 && <span className="badge info" style={{ marginLeft: 6 }}>main</span>}</td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td className="wrap pc-title"><a href={`https://${d}`} target="_blank" rel="noreferrer">{d}</a>{i === 0 && <span className="badge info" style={{ marginLeft: 6 }}>main</span>}</td>
+                  <td className="pc-act" style={{ textAlign: 'right' }}>
                     {can.operate && d !== subdomain && usable && !busy && (
                       <span className="row end">
                         {i !== 0 && <form action={makePrimaryDomainAction}><input type="hidden" name="id" value={club.id} /><input type="hidden" name="domain" value={d} /><SubmitButton>Make main</SubmitButton></form>}
@@ -264,20 +262,21 @@ export function AppView({ club, can }: { club: Club; can: { operate: boolean; ow
       {versions.length > 0 && (
         <div className="card" style={{ marginTop: usable ? 0 : 16 }}>
           <h2>Versions</h2>
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc pc-tl">
             <thead><tr><th>{img ? 'Version' : 'Commit'}</th><th>Since</th><th>By</th><th></th></tr></thead>
             <tbody>{versions.map((v, i) => {
               const sha = img ? digestOf(v.image) : shaOfImage(v.image)
               return (
                 <tr key={v.id}>
-                  <td className="wrap">
+                  <td className="wrap pc-title">
                     {img ? <span className="mono" title={v.image}>{sha ? `sha256:${sha}` : v.image}</span> : sha ? <a className="mono" href={`${repoUrl}/commit/${sha}`} target="_blank" rel="noreferrer">{short(sha)}</a> : <span className="mono">{v.image}</span>}
                     {i === 0 && v.image === club.image && <span className="badge ok" style={{ marginLeft: 6 }}>now</span>}
                     {v.note && <div className="muted small">{v.note}</div>}
                   </td>
-                  <td className="muted">{fmtTime(v.at)}</td>
-                  <td className="muted">{v.by || '–'}</td>
-                  <td style={{ textAlign: 'right' }}>{can.operate && usable && !busy && v.image !== club.image && (
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="muted pc-sub">{fmtTime(v.at)}</td>
+                  <td className="muted pc-sub">{v.by || '–'}</td>
+                  <td className="pc-act" style={{ textAlign: 'right' }}>{can.operate && usable && !busy && v.image !== club.image && (
                     <form action={appDeployAction}><input type="hidden" name="id" value={club.id} /><input type="hidden" name="kind" value="rollback" /><input type="hidden" name="image" value={v.image} />
                       <SubmitButton>Roll back to {short(sha || v.image)}</SubmitButton></form>
                   )}</td>
@@ -292,15 +291,16 @@ export function AppView({ club, can }: { club: Club; can: { operate: boolean; ow
       {builds.length > 0 && (
         <div className="card">
           <h2>Builds</h2>
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc pc-tl">
             <thead><tr><th>Commit</th><th>Result</th><th>When</th><th>By</th><th></th></tr></thead>
             <tbody>{builds.map((b) => (
               <tr key={b.id}>
-                <td className="wrap"><a className="mono" href={`${repoUrl}/commit/${b.sha}`} target="_blank" rel="noreferrer">{short(b.sha)}</a><div className="muted small">{commitTitle(b.message)}</div></td>
-                <td><span className={`badge ${BUILD[b.status][1]}`}>{BUILD[b.status][0]}</span>{b.status === 'failed' && b.error ? <div className="muted small">{b.error}</div> : null}</td>
-                <td className="muted">{fmtTime(b.createdAt)}</td>
-                <td className="muted">{b.createdBy}</td>
-                <td>{b.runUrl && <a href={b.runUrl} target="_blank" rel="noreferrer">GitHub log</a>}</td>
+                <td className="wrap pc-title"><a className="mono" href={`${repoUrl}/commit/${b.sha}`} target="_blank" rel="noreferrer">{short(b.sha)}</a><div className="muted small">{commitTitle(b.message)}</div></td>
+                <td className="pc-end"><span className={`badge ${BUILD[b.status][1]}`}>{BUILD[b.status][0]}</span>{b.status === 'failed' && b.error ? <div className="muted small">{b.error}</div> : null}</td>
+                <td className="pc-break" aria-hidden="true" />
+                <td className="muted pc-sub">{fmtTime(b.createdAt)}</td>
+                <td className="muted pc-sub">{b.createdBy}</td>
+                <td className="pc-sub">{b.runUrl && <a href={b.runUrl} target="_blank" rel="noreferrer">GitHub log</a>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -310,12 +310,12 @@ export function AppView({ club, can }: { club: Club; can: { operate: boolean; ow
       <div className="card">
         <h2>History</h2>
         {ops.length === 0 ? <p className="muted" style={{ margin: 0 }}>Nothing yet.</p> : (
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc pc-tl">
             <thead><tr><th>What</th><th>Result</th><th>When</th><th>By</th><th></th></tr></thead>
             <tbody>{ops.map((o) => (
               <tr key={o.id}>
-                <td>{OP_LABELS[o.kind]}</td><td><OpBadge status={o.status} /></td><td className="muted">{fmtTime(o.createdAt)}</td><td className="muted">{o.createdBy}</td>
-                <td><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
+                <td className="pc-title">{OP_LABELS[o.kind]}</td><td className="pc-end"><OpBadge status={o.status} /></td><td className="pc-break" aria-hidden="true" /><td className="muted pc-sub">{fmtTime(o.createdAt)}</td><td className="muted pc-sub">{o.createdBy}</td>
+                <td className="pc-sub"><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
               </tr>
             ))}</tbody>
           </table></div>

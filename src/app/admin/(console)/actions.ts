@@ -8,10 +8,11 @@ import { audit } from '@/lib/audit'
 import { requireOwner, siteFor } from '@/lib/guards'
 import { getPlugin, isPluginId, setPluginOn } from '@/plugins'
 import {
-  deleteClubRow, deleteServer, domainInUse, getClub, getClubByName, getServer, saveServer, updateClub } from '@/lib/clubs'
+  deleteClubRow, deleteServer, domainInUse, getClub, getClubByName, getServer, listClubs, listServers, saveServer, updateClub } from '@/lib/clubs'
+import { hasAddress } from '@/lib/clubs'
 import { serverBusy, serviceKind } from '@/plugins/server'
 import { appsUsing } from '@/lib/services'
-import { enqueue, hasPendingOperation } from '@/lib/ops'
+import { enqueue, hasPendingOperation, queueRestart } from '@/lib/ops'
 import { getSettings, saveSettings } from '@/lib/settings'
 import { cleanDomain, clubNameError, isDomain, isEmail, isImage } from '@/lib/validate'
 
@@ -42,7 +43,8 @@ export async function addDomainAction(_prev: FormState, form: FormData): Promise
   const domain = cleanDomain(str(form, 'domain'))
   const platform = getSettings()
   if (!isDomain(domain)) return { error: 'Enter a domain like www.example.com.' }
-  if (domain === platform.baseDomain || domain.endsWith(`.${platform.baseDomain}`)) return { error: `Addresses under ${platform.baseDomain} are assigned automatically.` }
+  const own = [platform.baseDomain, ...listServers().map((s) => s.domain ?? '')].filter(Boolean).find((d) => domain === d || domain.endsWith(`.${d}`))
+  if (own) return { error: `Addresses under ${own} are assigned automatically.` }
   if (club.customDomains.includes(domain) || domainInUse(domain, club.id)) return { error: 'That domain is already connected to a site.' }
   if (club.customDomains.length >= 8) return { error: 'A site can have up to 8 custom domains.' }
   const server = getServer(club.serverId)
@@ -117,13 +119,18 @@ export async function removeClubAction(_prev: FormState, form: FormData): Promis
     const users = appsUsing(club.id)
     if (users.length) return { error: `${users.map((a) => a.displayName).join(', ')} still ${users.length === 1 ? 'uses' : 'use'} this ${club.kind === 'minio' ? 'storage' : 'database'}. Disconnect ${users.length === 1 ? 'it' : 'them'} in the app's settings first.` }
   }
+  // Back to the service's project, never the service's own page: that page is
+  // gone (404) as soon as the removal finishes.
+  const back = club.projectId ? `/admin/projects/${club.projectId}` : '/admin/projects'
   if (club.status === 'failed' && form.get('recordOnly') === 'on') {
     deleteClubRow(club.id)
-    redirect('/admin/services')
+    revalidatePath(back)
+    redirect(back)
   }
   updateClub(club.id, { status: 'removing' })
   enqueue(getClub(club.id)!, 'remove', admin.email)
-  redirect(`/admin/clubs/${club.id}`)
+  revalidatePath(back)
+  redirect(back)
 }
 
 // ── Servers ──────────────────────────────────────────────────────────────────
@@ -145,14 +152,32 @@ export async function saveServerAction(_prev: FormState, form: FormData): Promis
   if (!(maxClubs >= 1 && maxClubs <= 500)) return { error: 'Set how many sites this server may hold.' }
   const memoryMb = Number(str(form, 'memoryMb') || '0')
   if (!(memoryMb === 0 || (memoryMb >= 1024 && memoryMb <= 1_048_576))) return { error: 'Memory is the server\'s RAM in MB (for example 8192), or leave it empty.' }
+  const base = getSettings().baseDomain
+  let domain = cleanDomain(str(form, 'domain'))
+  if (domain === base) domain = ''
+  if (domain && !isDomain(domain)) return { error: 'The domain for this server should look like 2.avro.site, or leave it empty.' }
+  if (domain && listServers().some((s) => s.id !== editing && s.domain === domain)) return { error: `Another server already uses ${domain}.` }
+  const baseAlias = !!domain && form.get('baseAlias') === 'on'
+  const before = editing ? getServer(editing) : null
   try {
-    saveServer({ id: Number(str(form, 'id')) || undefined, name, host, port, username: str(form, 'username') || 'deployer', hostKey, publicIp, maxClubs, acceptsNew: form.get('acceptsNew') === 'on', memoryMb })
+    saveServer({ id: editing || undefined, name, host, port, username: str(form, 'username') || 'deployer', hostKey, publicIp, maxClubs, acceptsNew: form.get('acceptsNew') === 'on', memoryMb, domain, baseAlias })
   } catch {
     return { error: 'A server with that name already exists.' }
   }
-  await audit(admin, 'server', { detail: `Saved ${name} (${host})` })
+  await audit(admin, 'server', { detail: `Saved ${name} (${host})${domain ? `, services under ${domain}` : ''}` })
+  // A new domain changes every address on the server: each service is given its new addresses (a restart).
+  let restarted = 0
+  if (before && ((before.domain ?? '') !== domain || !!before.base_alias !== baseAlias)) {
+    for (const club of listClubs()) {
+      if (club.serverId !== before.id || !hasAddress(club) || (club.status !== 'running' && club.status !== 'paused')) continue
+      if (queueRestart(club, admin.email) === 'moving') continue
+      restarted++
+    }
+  }
   revalidatePath('/admin/servers')
-  return { ok: 'Saved.' }
+  const check = domain && publicIp ? await pointsAt(`check-${Date.now().toString(36)}.${domain}`, publicIp) : null
+  const dnsNote = check === false ? ` The DNS record *.${domain} doesn't point at ${publicIp} yet: add it before putting services here.` : ''
+  return { ok: `Saved.${restarted ? ` ${restarted} service${restarted === 1 ? '' : 's'} restart${restarted === 1 ? 's' : ''} with ${restarted === 1 ? 'its' : 'their'} new address.` : ''}${dnsNote}` }
 }
 
 export async function deleteServerAction(form: FormData) {

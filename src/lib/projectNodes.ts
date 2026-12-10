@@ -1,5 +1,5 @@
 import { type Club } from './clubs'
-import { clubDomains } from './clubEnv'
+import { serviceDomains } from './addresses'
 import { pgVersionOf } from './projects'
 import { kindLabel, appsUsing } from './services'
 import { imageDisplay } from './apps/imageRef'
@@ -16,7 +16,7 @@ export const TONE: Record<Club['status'], [string, CanvasTone]> = { creating: ['
 export function toNode(c: Club, baseDomain: string, all: Club[], shown: Set<number>, operate: boolean): CanvasNode {
   // Any kind a plugin adds is drawn as a site.
   const kind = c.kind === 'postgres' ? 'db' : c.kind === 'minio' ? 's3' : c.kind !== 'app' ? 'site' : c.appImageRef ? 'image' : 'app'
-  const url = c.kind === 'postgres' || (c.kind === 'minio' && !c.appPublic) ? null : clubDomains(c, baseDomain)[0] ?? null
+  const url = c.kind === 'postgres' || (c.kind === 'minio' && !c.appPublic) ? null : serviceDomains(c, baseDomain)[0] ?? null
   const port = c.kind === 'app' ? c.appPort : c.kind === 'postgres' ? 5432 : c.kind === 'minio' ? 9000 : 3000
   const uses = c.kind === 'app' ? all.filter((d) => (d.kind === 'postgres' || d.kind === 'minio') && shown.has(d.id) && appsUsing(d.id).some((a) => a.id === c.id)).map((d) => d.id) : []
   const tag = /:([^:/@]+)$/.exec(c.image)?.[1]

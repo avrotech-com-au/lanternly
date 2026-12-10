@@ -473,6 +473,146 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE clubs ADD COLUMN s3_buckets TEXT NOT NULL DEFAULT '[]';
   ALTER TABLE service_links ADD COLUMN bucket TEXT NOT NULL DEFAULT '';
   `,
+  // "Remember this device": the session slides forward on use instead of ending after 12 hours.
+  `
+  ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 0;
+  `,
+  // 20: Monitoring also watches each deployer service's custom domains: one row per
+  // domain, tied to its service by domain_of (club_id stays unique to the main row).
+  `
+  ALTER TABLE watched_sites ADD COLUMN domain_of INTEGER REFERENCES clubs(id) ON DELETE CASCADE;
+  `,
+  // 21: a domain per server (riverside.1.avro.site), and moving a project to
+  // another server. servers.domain '' = the base domain from Settings;
+  // base_alias = the base domain's wildcard still points at this server, so
+  // <name>.<base domain> keeps working beside <name>.<server domain>.
+  // forwards = addresses a server answers for services that left it (a
+  // redirect to the new address, or custom domains passed to the new server).
+  `
+  ALTER TABLE servers ADD COLUMN domain TEXT NOT NULL DEFAULT '';
+  ALTER TABLE servers ADD COLUMN base_alias INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE moves (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    from_server_id INTEGER NOT NULL REFERENCES servers(id),
+    to_server_id INTEGER NOT NULL REFERENCES servers(id),
+    status TEXT NOT NULL,
+    switch_mode TEXT NOT NULL DEFAULT 'ready',
+    switch_at TEXT,
+    services TEXT NOT NULL DEFAULT '[]',
+    paused_ms INTEGER,
+    error TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    copied_at TEXT,
+    switched_at TEXT,
+    keep_until TEXT,
+    finished_at TEXT
+  );
+  CREATE INDEX moves_project ON moves(project_id, id);
+  CREATE TABLE forwards (
+    id INTEGER PRIMARY KEY,
+    server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    club_id INTEGER REFERENCES clubs(id) ON DELETE CASCADE,
+    move_id INTEGER REFERENCES moves(id) ON DELETE SET NULL,
+    expires_at TEXT,
+    checked_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (server_id, host)
+  );
+  `,
+  // 22: Railway (plugin): read-only monitoring and costs of Railway projects.
+  // watched_sites.managed_by = the plugin that keeps a row ('railway'), so it
+  // can't be edited or removed by hand; managed_key = which service it is.
+  // railway_services = each followed project's services and their latest
+  // deployment; railway_snapshots = the costs read from Railway (hourly).
+  `
+  ALTER TABLE watched_sites ADD COLUMN managed_by TEXT NOT NULL DEFAULT '';
+  ALTER TABLE watched_sites ADD COLUMN managed_key TEXT NOT NULL DEFAULT '';
+  CREATE TABLE railway_services (
+    project_id TEXT NOT NULL,
+    service_id TEXT NOT NULL,
+    project_name TEXT NOT NULL DEFAULT '',
+    service_name TEXT NOT NULL DEFAULT '',
+    environment_id TEXT NOT NULL DEFAULT '',
+    environment_name TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT '',
+    deploy_status TEXT NOT NULL DEFAULT '',
+    deploy_at TEXT,
+    still_running INTEGER NOT NULL DEFAULT 0,
+    alert_state TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, service_id)
+  );
+  CREATE TABLE railway_snapshots (
+    id INTEGER PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    data TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX railway_snapshots_at ON railway_snapshots(ok, fetched_at);
+  `,
+  // 23: Synergy Wholesale (plugin): read-only readings of the reseller account
+  // (domains, hosting, email, SSL, Microsoft 365, balance), every 6 hours.
+  // data = the cleaned reading (no passwords or EPP codes, see plugins/synergy/api.ts).
+  `
+  CREATE TABLE synergy_snapshots (
+    id INTEGER PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    data TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX synergy_snapshots_at ON synergy_snapshots(ok, fetched_at);
+  `,
+  // 24: Railway (plugin) follows several environments per project: a service
+  // row per environment. env_primary = the environment followed before this
+  // (production, else the first lasting one), whose Monitoring rows keep their keys;
+  // env_ephemeral = a PR preview.
+  `
+  CREATE TABLE railway_services_new (
+    project_id TEXT NOT NULL,
+    environment_id TEXT NOT NULL DEFAULT '',
+    service_id TEXT NOT NULL,
+    project_name TEXT NOT NULL DEFAULT '',
+    service_name TEXT NOT NULL DEFAULT '',
+    environment_name TEXT NOT NULL DEFAULT '',
+    env_primary INTEGER NOT NULL DEFAULT 0,
+    env_ephemeral INTEGER NOT NULL DEFAULT 0,
+    domain TEXT NOT NULL DEFAULT '',
+    deploy_status TEXT NOT NULL DEFAULT '',
+    deploy_at TEXT,
+    still_running INTEGER NOT NULL DEFAULT 0,
+    alert_state TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, environment_id, service_id)
+  );
+  INSERT INTO railway_services_new (project_id, environment_id, service_id, project_name, service_name, environment_name, env_primary, domain, deploy_status, deploy_at, still_running, alert_state, updated_at)
+    SELECT project_id, environment_id, service_id, project_name, service_name, environment_name, 1, domain, deploy_status, deploy_at, still_running, alert_state, updated_at FROM railway_services;
+  DROP TABLE railway_services;
+  ALTER TABLE railway_services_new RENAME TO railway_services;
+  `,
+  // 25: Railway (plugin) no longer takes over a site that was already watched
+  // by hand; it links to that row instead. Rows it took over before (created
+  // before Railway was first read, or with labels or a key for user numbers)
+  // go back to being hand-added: the plugin had renamed them, so they are named
+  // after their address again.
+  `
+  UPDATE watched_sites SET managed_by = '', managed_key = '',
+    name = CASE WHEN instr(substr(url, instr(url, '://') + 3), '/') > 0
+      THEN substr(substr(url, instr(url, '://') + 3), 1, instr(substr(url, instr(url, '://') + 3), '/') - 1)
+      ELSE substr(url, instr(url, '://') + 3) END
+  WHERE managed_by = 'railway' AND club_id IS NULL AND domain_of IS NULL AND (
+    created_at < COALESCE((SELECT strftime('%Y-%m-%dT%H:%M:%S', MIN(fetched_at), '-10 minutes') FROM railway_snapshots), '0')
+    OR stats_key_enc != ''
+    OR EXISTS (SELECT 1 FROM watched_site_labels l WHERE l.site_id = watched_sites.id));
+  `,
 ]
 
 export function dataDir(): string {

@@ -11,6 +11,19 @@ import { type Access, type Role, isRole } from './access'
 const COOKIE = 'deployer_session'
 const SESSION_HOURS = 12
 const PENDING_MINUTES = 10
+/** Browsers keep a cookie at most 400 days; the session row decides when it really ends. */
+const REMEMBER_COOKIE_DAYS = 400
+
+/**
+ * "Remember this device" keeps a person signed in for this many days after they last used
+ * the deployer (renewed on use). `DEPLOYER_REMEMBER_DAYS=0` turns the option off.
+ */
+export function rememberDays(): number {
+  const raw = (process.env.DEPLOYER_REMEMBER_DAYS ?? '').trim()
+  if (raw === '') return 30
+  const n = Math.floor(Number(raw))
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 365) : 0
+}
 
 const INVITE_HOURS = 72
 
@@ -180,17 +193,23 @@ export function checkPassword(email: string, password: string): number | null {
   return ok && row && !row.suspended && !row.invite_hash ? row.id : null
 }
 
-export async function startSession(adminId: number, secondFactor: boolean) {
+export async function startSession(adminId: number, secondFactor: boolean, remember = false) {
   if (secondFactor) db().prepare('UPDATE admins SET last_sign_in_at = ? WHERE id = ?').run(now(), adminId)
   const token = randomToken()
-  const minutes = secondFactor ? SESSION_HOURS * 60 : PENDING_MINUTES
+  const days = rememberDays()
+  const keep = secondFactor && remember && days > 0
+  const minutes = keep ? days * 1440 : secondFactor ? SESSION_HOURS * 60 : PENDING_MINUTES
   const expires = new Date(Date.now() + minutes * 60000)
   db().prepare('DELETE FROM sessions WHERE expires_at < ?').run(now())
-  db().prepare('INSERT INTO sessions (token_hash, admin_id, second_factor, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(sha256(token), adminId, secondFactor ? 1 : 0, expires.toISOString(), now())
+  db().prepare('INSERT INTO sessions (token_hash, admin_id, second_factor, expires_at, created_at, remember) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(sha256(token), adminId, secondFactor ? 1 : 0, expires.toISOString(), now(), keep ? 1 : 0)
   const jar = await cookies()
   jar.set(COOKIE, token, {
-    httpOnly: true, sameSite: 'lax', path: '/', expires,
+    // A remembered session's cookie outlives the row, so renewing the row on use is enough
+    // (pages can't set cookies while rendering). Sign-out, a password change, suspending or
+    // resetting two-step sign-in delete the row, which ends it at once.
+    httpOnly: true, sameSite: 'lax', path: '/',
+    expires: keep ? new Date(Date.now() + REMEMBER_COOKIE_DAYS * 86400000) : expires,
     secure: (process.env.DEPLOYER_URL || '').startsWith('https://'),
   })
 }
@@ -205,11 +224,26 @@ export async function endSession() {
 async function readSession(): Promise<{ admin: AdminRow; secondFactor: boolean } | null> {
   const token = (await cookies()).get(COOKIE)?.value
   if (!token) return null
-  const s = db().prepare('SELECT admin_id, second_factor, expires_at FROM sessions WHERE token_hash = ?').get(sha256(token)) as
-    | { admin_id: number; second_factor: number; expires_at: string } | undefined
+  const hash = sha256(token)
+  const s = db().prepare('SELECT admin_id, second_factor, expires_at, remember FROM sessions WHERE token_hash = ?').get(hash) as
+    | { admin_id: number; second_factor: number; expires_at: string; remember: number } | undefined
   if (!s || s.expires_at < now()) return null
+  if (s.remember) renewRemembered(hash, s.expires_at)
   const admin = adminRow(s.admin_id)
   return admin && !admin.suspended && !admin.invite_hash ? { admin, secondFactor: !!s.second_factor } : null
+}
+
+/**
+ * Slides a remembered session to "days from now", at most once an hour so a busy page
+ * doesn't write on every request. Turning the option off (`DEPLOYER_REMEMBER_DAYS=0`)
+ * stops renewals, so remembered sessions run out on their current date.
+ */
+export function renewRemembered(tokenHash: string, expiresAt: string, at = Date.now()) {
+  const days = rememberDays()
+  if (days <= 0) return
+  const target = at + days * 86400000
+  if (new Date(expiresAt).getTime() > target - 3600000) return
+  db().prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(new Date(target).toISOString(), tokenHash)
 }
 
 /** The signed-in admin (both steps done), or null. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { edgePath, laneOf, layoutCanvas, projectHealth, NODE_H, NODE_W, type CanvasNode } from '@/lib/projectCanvas'
+import { DOUBLE_TAP_MS, edgePath, isDoubleTap, laneOf, layoutCanvas, projectHealth, NODE_H, NODE_W, type CanvasNode } from '@/lib/projectCanvas'
 
 const node = (id: number, kind: CanvasNode['kind'], url: string | null, uses: number[] = []): CanvasNode => ({
   id, name: `s${id}`, displayName: `S${id}`, kind, kindLabel: '', statusLabel: 'Running', tone: 'ok', url, inside: `s${id}:3000`,
@@ -38,5 +38,14 @@ describe('project canvas', () => {
     expect(projectHealth(['ok', 'info']).label).toBe('1 being created')
     expect(projectHealth(['ok', 'warn']).label).toBe('1 stopped')
     expect(projectHealth(['bad', 'warn']).label).toBe('1 failed')
+  })
+
+  it('opens a service on a second click or tap on the same box, soon enough', () => {
+    expect(isDoubleTap(null, 1, 1000)).toBe(false)
+    expect(isDoubleTap({ id: 1, at: 1000 }, 1, 1200)).toBe(true)
+    expect(isDoubleTap({ id: 1, at: 1000 }, 1, 1000 + DOUBLE_TAP_MS)).toBe(true)
+    expect(isDoubleTap({ id: 1, at: 1000 }, 1, 1001 + DOUBLE_TAP_MS)).toBe(false)
+    expect(isDoubleTap({ id: 1, at: 1000 }, 2, 1100)).toBe(false)
+    expect(isDoubleTap({ id: 1, at: 1000 }, 1, 900)).toBe(false)
   })
 })

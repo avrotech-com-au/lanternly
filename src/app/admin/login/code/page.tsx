@@ -1,7 +1,7 @@
 import { getSettings } from '@/lib/settings'
 import { redirect } from 'next/navigation'
 import QRCode from 'qrcode'
-import { currentAdmin, enrolmentSecret, pendingAdmin } from '@/lib/auth'
+import { currentAdmin, enrolmentSecret, pendingAdmin, rememberDays } from '@/lib/auth'
 import { totpUri } from '@/lib/totp'
 import { CodeForm } from './CodeForm'
 
@@ -34,7 +34,7 @@ export default async function CodePage() {
         ) : (
           <p className="muted">Open your authenticator app and enter the code for {getSettings().brandName}.</p>
         )}
-        <CodeForm label="6-digit code" />
+        <CodeForm label="6-digit code" rememberDays={rememberDays()} />
         <p className="small" style={{ marginTop: 14, marginBottom: 0 }}><a href="/admin/login">Use a different account</a></p>
       </div>
     </main>

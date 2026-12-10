@@ -184,12 +184,12 @@ export function DatabaseView({ club, can }: { club: Club; can: { operate: boolea
       <div className="card">
         <h2>History</h2>
         {ops.length === 0 ? <p className="muted" style={{ margin: 0 }}>Nothing yet.</p> : (
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc pc-tl">
             <thead><tr><th>What</th><th>Result</th><th>When</th><th>By</th><th></th></tr></thead>
             <tbody>{ops.map((o) => (
               <tr key={o.id}>
-                <td>{OP_LABELS[o.kind]}</td><td><OpBadge status={o.status} /></td><td className="muted">{fmtTime(o.createdAt)}</td><td className="muted">{o.createdBy}</td>
-                <td><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
+                <td className="pc-title">{OP_LABELS[o.kind]}</td><td className="pc-end"><OpBadge status={o.status} /></td><td className="pc-break" aria-hidden="true" /><td className="muted pc-sub">{fmtTime(o.createdAt)}</td><td className="muted pc-sub">{o.createdBy}</td>
+                <td className="pc-sub"><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
               </tr>
             ))}</tbody>
           </table></div>

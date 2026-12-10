@@ -4,8 +4,12 @@
 
 import type { DeployerPlugin } from './types'
 import { awsPlugin } from './aws/plugin' // plugin:aws
+import { railwayPlugin } from './railway/plugin' // plugin:railway
+import { synergyPlugin } from './synergy/plugin' // plugin:synergy
 
 /** In the order Settings › Plugins lists them. */
 export const INSTALLED_PLUGINS: DeployerPlugin[] = [
   awsPlugin, // plugin:aws
+  railwayPlugin, // plugin:railway
+  synergyPlugin, // plugin:synergy
 ]

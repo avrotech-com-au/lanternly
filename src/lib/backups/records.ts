@@ -5,12 +5,12 @@ import { randomToken } from '../crypto'
 // The deployer's own list of what is in the bucket. The bucket also holds a
 // manifest per backup, so it can be read without this list (backup-tool).
 
-/** hourly/6-hourly, daily, "Back up now", before an upgrade, before a restore, before removing the site. */
-export type BackupKind = 'frequent' | 'daily' | 'manual' | 'upgrade' | 'restore' | 'final'
+/** hourly/6-hourly, daily, "Back up now", before an upgrade, before a restore, before removing the site, moving to another server. */
+export type BackupKind = 'frequent' | 'daily' | 'manual' | 'upgrade' | 'restore' | 'final' | 'move'
 export type BackupStatus = 'running' | 'ready' | 'failed'
 
 export const KIND_LABELS: Record<BackupKind, string> = {
-  frequent: 'Scheduled (hourly)', daily: 'Scheduled (daily)', manual: 'Back up now', upgrade: 'Before an upgrade', restore: 'Before a restore', final: 'Before removing the site',
+  frequent: 'Scheduled (hourly)', daily: 'Scheduled (daily)', manual: 'Back up now', upgrade: 'Before an upgrade', restore: 'Before a restore', final: 'Before removing the site', move: 'Moving to another server',
 }
 
 export type Backup = {

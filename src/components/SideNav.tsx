@@ -4,36 +4,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Icon, type IconName } from './Icon'
 
-/** A side-menu page. Plugins add theirs (see menu in src/plugins/types.ts); `before` puts one ahead of a core page in its group. */
-export type NavItem = { href: string; label: string; icon: IconName; group: string; also?: string[]; before?: string }
-type Item = NavItem
-
-const ITEMS: Item[] = [
-  { href: '/admin/projects', label: 'Projects', icon: 'project', group: 'Operate' },
-  { href: '/admin/services', label: 'Sites', icon: 'sites', group: 'Operate', also: ['/admin/clubs', '/admin/apps'] },
-  { href: '/admin/monitor', label: 'Monitoring', icon: 'monitor', group: 'Operate' },
-  { href: '/admin/backups', label: 'Backups', icon: 'backups', group: 'Operate' },
-  { href: '/admin/activity', label: 'Activity', icon: 'activity', group: 'Observe' },
-  { href: '/admin/people', label: 'People', icon: 'people', group: 'Infrastructure' },
-  { href: '/admin/servers', label: 'Servers', icon: 'servers', group: 'Infrastructure' },
-  { href: '/admin/settings', label: 'Settings', icon: 'settings', group: 'Infrastructure' },
-  { href: '/admin/account', label: 'Your account', icon: 'key', group: 'You' },
-]
-/** The core's pages with the plugins' pages put in their groups. */
-function withPluginItems(extra: Item[]): Item[] {
-  const all = [...ITEMS]
-  for (const item of extra) {
-    const at = item.before ? all.findIndex((i) => i.href === item.before) : -1
-    const lastOfGroup = all.map((i) => i.group).lastIndexOf(item.group)
-    all.splice(at >= 0 ? at : lastOfGroup >= 0 ? lastOfGroup + 1 : all.length, 0, item)
-  }
-  return all
-}
-/** The menu for one person: only the pages their role can open (see lib/access.ts). */
-const itemsFor = (pages?: string[], sitesLabel = 'Sites', extra: Item[] = []) =>
-  (pages ? withPluginItems(extra).filter((i) => pages.includes(i.href)) : withPluginItems(extra)).map((i) => (i.href === '/admin/services' ? { ...i, label: sitesLabel } : i))
-/** The four on the phone tab bar; the rest go under "More". */
-const TABS = ['/admin/projects', '/admin/services', '/admin/monitor', '/admin/backups']
+import { type Item, NEW_THINGS, itemsFor } from './navItems'
 
 const under = (path: string, base: string) => path === base || path.startsWith(`${base}/`)
 const isActive = (item: Item, path: string) =>
@@ -70,7 +41,7 @@ export function SideNav({ down = 0, pages, sitesLabel, extra }: { down?: number;
 export function TopCrumbs({ sitesLabel, extra }: { sitesLabel?: string; extra?: Item[] }) {
   const path = usePathname() || ''
   const item = itemsFor(undefined, sitesLabel, extra).find((i) => isActive(i, path))
-  if (!item) return null
+  if (!item) return path === '/admin/home' ? <div className="crumbs"><b>Home</b></div> : null
   const sub = path === item.href ? null
     : path === '/admin/clubs/new' ? 'New site'
     : under(path, '/admin/settings/plugins') ? 'Plugins'
@@ -84,29 +55,57 @@ export function TopCrumbs({ sitesLabel, extra }: { sitesLabel?: string; extra?: 
   )
 }
 
-/** Phone only: a tab bar along the bottom, with the rest of the menu under More. */
-export function TabBar({ down = 0, email, signOut, pages, sitesLabel, extra }: { down?: number; email: string; signOut: React.ReactNode; pages?: string[]; sitesLabel?: string; extra?: Item[] }) {
+/** Phone only: the round + and search buttons at the top right, like the GitHub app. */
+export function TopActions({ canCreate }: { canCreate: boolean }) {
   const path = usePathname() || ''
-  const items = itemsFor(pages, sitesLabel, extra)
-  const rest = items.filter((i) => !TABS.includes(i.href))
-  const moreActive = rest.some((i) => isActive(i, path))
+  return (
+    <div className="top-round" key={path}>
+      {canCreate && (
+        <details className="top-pop">
+          <summary aria-label="New"><Icon name="plus" size={20} /></summary>
+          <div className="top-sheet">
+            {NEW_THINGS.map((t) => <Link key={t.href} href={t.href} className="nav"><Icon name={t.icon} size={17} /><span>{t.label}</span></Link>)}
+          </div>
+        </details>
+      )}
+      <details className="top-pop">
+        <summary aria-label="Search"><Icon name="search" size={20} /></summary>
+        <div className="top-sheet">
+          <form action="/admin/projects" className="top-search">
+            <input type="search" name="q" placeholder="Search projects and services" aria-label="Search projects and services" autoFocus enterKeyHint="search" />
+          </form>
+        </div>
+      </details>
+    </div>
+  )
+}
+
+/** Which phone tab a page belongs to: its own tab, else Home (every other page is reached from Home). */
+function tabOf(path: string): string {
+  for (const t of ['/admin/projects', '/admin/monitor', '/admin/account']) if (under(path, t)) return t
+  return '/admin/home'
+}
+
+/** Phone only: a floating tab bar (Home, Projects, Alerts, You). Everything else is on Home. */
+export function TabBar({ down = 0, email, role, signOut, pages }: { down?: number; email: string; role: string; signOut: React.ReactNode; pages?: string[] }) {
+  const path = usePathname() || ''
+  const on = tabOf(path)
+  const can = (href: string) => !pages || pages.includes(href)
+  const tab = (href: string, label: string, icon: IconName, badge?: number) => (
+    <Link key={href} href={href} className={on === href ? 'tab active' : 'tab'} aria-current={on === href ? 'page' : undefined}>
+      <span className="tab-icon"><Icon name={icon} size={23} />{badge ? <em className="nav-count" title={`${badge} down`}>{badge}</em> : null}</span>{label}
+    </Link>
+  )
   return (
     <nav className="tabbar" aria-label="Deployer">
-      {items.filter((i) => TABS.includes(i.href)).map((item) => {
-        const active = isActive(item, path)
-        return (
-          <Link key={item.href} href={item.href} className={active ? 'tab active' : 'tab'} aria-current={active ? 'page' : undefined}>
-            <span className="tab-icon"><Icon name={item.icon} size={21} /><Badge item={item} down={down} /></span>{item.label}
-          </Link>
-        )
-      })}
-      <details className={moreActive ? 'tab-more active' : 'tab-more'} key={path}>
-        <summary className="tab"><span className="tab-icon"><Icon name="more" size={21} /></span>More</summary>
+      {tab('/admin/home', 'Home', 'home')}
+      {can('/admin/projects') && tab('/admin/projects', 'Projects', 'project')}
+      {can('/admin/monitor') && tab('/admin/monitor', 'Alerts', 'bell', down)}
+      <details className={on === '/admin/account' ? 'tab-more active' : 'tab-more'} key={`more:${path}`}>
+        <summary className="tab"><span className="tab-icon"><Icon name="user" size={23} /></span>You</summary>
         <div className="tab-sheet">
-          {rest.map((item) => (
-            <Link key={item.href} href={item.href} className={isActive(item, path) ? 'nav active' : 'nav'}><Icon name={item.icon} size={17} /><span>{item.label}</span></Link>
-          ))}
-          <div className="who">{email}</div>
+          <div className="who">{email}<small className="role-chip">{role}</small></div>
+          <Link href="/admin/account" className={on === '/admin/account' ? 'nav active' : 'nav'}><Icon name="key" size={17} /><span>Your account</span></Link>
           {signOut}
         </div>
       </details>

@@ -51,12 +51,17 @@ export function pagesWithPlugins(pages: string[], on: Set<PluginId> = enabledPlu
     const plugin = pluginForPage(href)
     return !plugin || on.has(plugin.id)
   })
-  const fromPlugins = owner ? PLUGINS.filter((p) => on.has(p.id)).flatMap((p) => p.pages).filter((h) => !core.includes(h)) : []
+  // Two plugins may share a page (AWS and Railway both fill Costs): listed once.
+  const fromPlugins = owner ? [...new Set(PLUGINS.filter((p) => on.has(p.id)).flatMap((p) => p.pages))].filter((h) => !core.includes(h)) : []
   return [...core, ...fromPlugins]
 }
 
 /** The side-menu entries of the plugins that are on. */
-export const pluginMenu = (on: Set<PluginId> = enabledPlugins()) => PLUGINS.filter((p) => on.has(p.id)).flatMap((p) => p.menu ?? [])
+export const pluginMenu = (on: Set<PluginId> = enabledPlugins()) =>
+  PLUGINS.filter((p) => on.has(p.id)).flatMap((p) => p.menu ?? []).filter((m, i, all) => all.findIndex((x) => x.href === m.href) === i)
+
+/** Whether a page shared by plugins is on: any plugin that lists it is on. */
+export const pageOn = (href: string, on: Set<PluginId> = enabledPlugins()): boolean => PLUGINS.some((p) => on.has(p.id) && p.pages.includes(href))
 
 /** What the services list is called: a plugin's label while it's on ("Sites" for Avrosphere sites), else "Services". */
 export const servicesLabel = (on: Set<PluginId> = enabledPlugins()): string =>

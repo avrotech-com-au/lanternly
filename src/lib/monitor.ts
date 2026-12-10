@@ -2,7 +2,8 @@ import dns from 'node:dns/promises'
 import net from 'node:net'
 import tls from 'node:tls'
 import { ownerEmails } from './auth'
-import { listClubs } from './clubs'
+import { getServer, listClubs } from './clubs'
+import { serverDomain } from './addresses'
 import { decrypt, encrypt } from './crypto'
 import { db, now } from './db'
 import { isFakeEngine } from './engine'
@@ -25,9 +26,16 @@ export type WatchedSite = {
   id: number
   name: string
   url: string
+  /** The deployer service this row watches (its main address or one of its custom domains); null = hosted elsewhere. */
   clubId: number | null
+  /** One of a deployer service's custom domains (no user numbers; those are read on the main row). */
+  customDomain: boolean
   /** Apps: the page asked instead of /api/health (any answer under 400 = up). */
   healthPath: string
+  /** The plugin that keeps this row ('railway'), '' for rows people add. Kept rows can't be edited or removed by hand. */
+  managedBy: string
+  /** Which of that plugin's things the row is (its own key). */
+  managedKey: string
   paused: boolean
   status: WatchStatus
   fails: number
@@ -61,10 +69,13 @@ type Row = {
   stats_key_enc: string; stats_checked_at: string | null; stats_error: string
   members: number | null; staff: number | null; members_active: number | null; members_new: number | null
   health_path: string
+  domain_of: number | null
+  managed_by: string
+  managed_key: string
 }
 
 const toSite = (r: Row): WatchedSite => ({
-  id: r.id, name: r.name, url: r.url, clubId: r.club_id, healthPath: r.health_path ?? '', paused: !!r.paused, status: r.status as WatchStatus, fails: r.fails,
+  id: r.id, name: r.name, url: r.url, clubId: r.club_id ?? r.domain_of ?? null, customDomain: r.domain_of != null, healthPath: r.health_path ?? '', managedBy: r.managed_by ?? '', managedKey: r.managed_key ?? '', paused: !!r.paused, status: r.status as WatchStatus, fails: r.fails,
   statusSince: r.status_since, lastCheckedAt: r.last_checked_at, lastMs: r.last_ms, lastError: r.last_error,
   hasHealth: !!r.has_health, version: r.version, commit: r.commit_sha, certExpiresAt: r.cert_expires_at,
   certCheckedAt: r.cert_checked_at, certAlertLevel: r.cert_alert_level, createdAt: r.created_at,
@@ -123,20 +134,30 @@ export function updateWatched(id: number, patch: { name?: string; url?: string; 
   }
 }
 export function removeWatched(id: number) {
-  db().prepare('DELETE FROM watched_sites WHERE id = ? AND club_id IS NULL').run(id)
+  db().prepare("DELETE FROM watched_sites WHERE id = ? AND club_id IS NULL AND domain_of IS NULL AND managed_by = ''").run(id)
 }
 export function urlWatched(url: string, exceptId?: number): boolean {
   return !!db().prepare('SELECT 1 FROM watched_sites WHERE url = ? AND id IS NOT ?').get(url, exceptId ?? null)
 }
 
-/** Keeps one row per site the deployer runs, named and addressed like the site. */
+/**
+ * Keeps one row per site the deployer runs, named and addressed like the site,
+ * plus one row per custom domain of it (a domain already watched as a site
+ * hosted elsewhere is taken over, keeping its history).
+ */
+/** <name>.<its server's domain> (the base domain when the server has none). */
+const addressBase = (club: { name: string; serverId: number }, base: string) => `${club.name}.${serverDomain(getServer(club.serverId), base)}`
+
 export function syncDeployerSites() {
   const base = getSettings().baseDomain
   const have = new Map((db().prepare('SELECT * FROM watched_sites WHERE club_id IS NOT NULL').all() as Row[]).map((r) => [r.club_id!, r]))
+  const domainRows = db().prepare('SELECT * FROM watched_sites WHERE domain_of IS NOT NULL').all() as Row[]
+  const keepDomainRows = new Set<number>()
+  const dropRow = (id: number) => db().prepare('DELETE FROM watched_sites WHERE id = ?').run(id)
   for (const club of listClubs()) {
     // No web address: databases (the database monitor watches them) and apps only reachable inside their project.
-    if (club.kind === 'postgres' || !club.appPublic) { const old = have.get(club.id); if (old) removeWatched(old.id); continue }
-    const url = `https://${club.name}.${base}`
+    if (club.kind === 'postgres' || !club.appPublic) { const old = have.get(club.id); if (old) dropRow(old.id); continue }
+    const url = `https://${addressBase(club, base)}`
     const name = club.displayName || club.name
     const healthPath = club.kind === 'app' ? club.appHealthPath || '/' : club.kind === 'minio' ? '/minio/health/live' : ''
     const row = have.get(club.id)
@@ -145,7 +166,69 @@ export function syncDeployerSites() {
       if (row.name !== name || row.url !== url) updateWatched(row.id, { name, url })
       if ((row.health_path ?? '') !== healthPath) db().prepare('UPDATE watched_sites SET health_path = ? WHERE id = ?').run(healthPath, row.id)
     }
+    for (const domain of club.customDomains) {
+      const domainUrl = cleanSiteUrl(domain)
+      if (!domainUrl || domainUrl === url) continue
+      const domainName = `${name} (${new URL(domainUrl).hostname})`
+      let drow = domainRows.find((r) => r.domain_of === club.id && r.url === domainUrl)
+      if (!drow) {
+        const outside = db().prepare('SELECT * FROM watched_sites WHERE url = ? AND club_id IS NULL AND domain_of IS NULL').get(domainUrl) as Row | undefined
+        if (outside) {
+          // Already watched by hand: becomes the service's row (its key, if any, is no longer used there).
+          db().prepare("UPDATE watched_sites SET domain_of = ?, name = ?, health_path = ?, stats_key_enc = '', members = NULL, staff = NULL, members_active = NULL, members_new = NULL WHERE id = ?")
+            .run(club.id, domainName, healthPath, outside.id)
+          keepDomainRows.add(outside.id)
+          continue
+        }
+        if (urlWatched(domainUrl)) continue // another service's row has it
+        const info = db().prepare('INSERT INTO watched_sites (name, url, domain_of, health_path, created_at) VALUES (?, ?, ?, ?, ?)').run(domainName, domainUrl, club.id, healthPath, now())
+        keepDomainRows.add(Number(info.lastInsertRowid))
+        continue
+      }
+      keepDomainRows.add(drow.id)
+      if (drow.name !== domainName) db().prepare('UPDATE watched_sites SET name = ? WHERE id = ?').run(domainName, drow.id)
+      if ((drow.health_path ?? '') !== healthPath) db().prepare('UPDATE watched_sites SET health_path = ? WHERE id = ?').run(healthPath, drow.id)
+    }
   }
+  // Domains taken off a service (or a service that lost its web address).
+  for (const r of domainRows) if (!keepDomainRows.has(r.id)) dropRow(r.id)
+}
+
+/** A row a plugin keeps: its key, name, address and (for apps) the page to ask. */
+export type ManagedSite = { key: string; name: string; url: string; healthPath?: string }
+
+/**
+ * Keeps exactly these rows for a plugin (Railway's services with a web address):
+ * adds new ones, renames or re-addresses changed ones (a new address starts its
+ * history again) and removes the ones that are gone. An address already watched
+ * (added by hand, or a deployer site) is left exactly as it is: its name, labels,
+ * key and user numbers stay, and the plugin shows that row instead of making its
+ * own. Returns the row id of each key (the existing row's for such addresses).
+ */
+export function syncManagedSites(managedBy: string, wanted: ManagedSite[]): Map<string, number> {
+  const have = new Map((db().prepare('SELECT * FROM watched_sites WHERE managed_by = ?').all(managedBy) as Row[]).map((r) => [r.managed_key, r]))
+  const ids = new Map<string, number>()
+  for (const w of wanted) {
+    const url = cleanSiteUrl(w.url)
+    if (!url || ids.has(w.key)) continue
+    const healthPath = w.healthPath ?? ''
+    const row = have.get(w.key)
+    if (row) {
+      if (row.url !== url && urlWatched(url, row.id)) continue // another row has that address
+      if (row.name !== w.name || row.url !== url) updateWatched(row.id, { name: w.name, url })
+      if ((row.health_path ?? '') !== healthPath) db().prepare('UPDATE watched_sites SET health_path = ? WHERE id = ?').run(healthPath, row.id)
+      ids.set(w.key, row.id)
+      continue
+    }
+    // Already watched elsewhere: link to that row, never take it over.
+    const other = db().prepare('SELECT id FROM watched_sites WHERE url = ? ORDER BY id LIMIT 1').get(url) as { id: number } | undefined
+    if (other) { ids.set(w.key, other.id); continue }
+    const info = db().prepare('INSERT INTO watched_sites (name, url, health_path, managed_by, managed_key, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(w.name, url, healthPath, managedBy, w.key, now())
+    ids.set(w.key, Number(info.lastInsertRowid))
+  }
+  const kept = new Set(ids.values())
+  for (const [, row] of have) if (!kept.has(row.id)) db().prepare('DELETE FROM watched_sites WHERE id = ?').run(row.id)
+  return ids
 }
 
 // ---------- one check ----------
@@ -281,11 +364,15 @@ export function setStatsKey(id: number, key: string) {
   if (!key) db().prepare('UPDATE watched_sites SET members = NULL, staff = NULL, members_active = NULL, members_new = NULL WHERE id = ?').run(id)
 }
 
-/** The key the deployer presents to a site: derived for its own sites, the saved one otherwise. */
+/**
+ * The key the deployer presents to a site: derived for its own Avrosphere-style
+ * sites (it sets STATS_API_KEY on them), the saved one for GitHub apps and
+ * sites hosted elsewhere.
+ */
 function statsKeyOf(siteId: number): string {
-  const r = db().prepare('SELECT w.stats_key_enc AS enc, c.name AS club FROM watched_sites w LEFT JOIN clubs c ON c.id = w.club_id WHERE w.id = ?').get(siteId) as { enc: string; club: string | null } | undefined
+  const r = db().prepare('SELECT w.stats_key_enc AS enc, c.name AS club, c.kind AS kind FROM watched_sites w LEFT JOIN clubs c ON c.id = w.club_id WHERE w.id = ?').get(siteId) as { enc: string; club: string | null; kind: string | null } | undefined
   if (!r) return ''
-  if (r.club) return clubStatsKey(r.club)
+  if (r.club && r.kind !== 'app') return clubStatsKey(r.club)
   try { return r.enc ? decrypt(r.enc) : '' } catch { return '' }
 }
 
@@ -340,7 +427,7 @@ export async function refreshStats(siteId: number): Promise<void> {
   if (!site) return
   const key = statsKeyOf(siteId)
   if (!key) return
-  recordStats(siteId, await fetchStats(site.url, key, site.clubId !== null))
+  recordStats(siteId, await fetchStats(site.url, key, site.clubId !== null && !site.healthPath))
 }
 
 export type StatsDay = { day: string } & SiteNumbers
@@ -440,8 +527,8 @@ export async function checkSite(siteId: number, opts: { cert?: boolean; stats?: 
   if (certDue && site.url.startsWith('https:') && !result.error.includes('private network')) {
     await recordCert(siteId, await certExpiry(site.url))
   }
-  // Apps don't report user numbers.
-  if (site.healthPath) return after ? getWatched(siteId) : null
+  // User numbers: read on a service's main row only; apps (health page set) only once a key is saved.
+  if (site.customDomain || (site.healthPath && !site.hasStatsKey)) return after ? getWatched(siteId) : null
   const statsDue = opts.stats || !site.statsCheckedAt || Date.now() - new Date(site.statsCheckedAt).getTime() > STATS_EVERY_MS
   if (result.ok && statsDue) await refreshStats(siteId)
   return after ? getWatched(siteId) : null

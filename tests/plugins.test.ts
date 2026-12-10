@@ -38,9 +38,12 @@ describe('plugins', () => {
     expect(pagesWithPlugins(CONSOLE_PAGES)).not.toContain('/admin/costs')
   })
 
-  it('every page a plugin owns is a real side-menu page, owned by one plugin', () => {
-    const owned = PLUGINS.flatMap((p) => p.pages)
-    expect(new Set(owned).size).toBe(owned.length)
+  it('every page a plugin owns is a real side-menu page (Costs is shared by AWS and Railway)', () => {
+    const owned = [...new Set(PLUGINS.flatMap((p) => p.pages))]
+    for (const href of owned) {
+      const sharers = PLUGINS.filter((p) => p.pages.includes(href)).map((p) => p.id)
+      expect(sharers.length === 1 || href === '/admin/costs', `${href}: ${sharers.join(', ')}`).toBe(true)
+    }
     // Each has a side-menu entry and isn't a core page.
     for (const p of PLUGINS) expect(p.menu?.map((m) => m.href).sort()).toEqual([...p.pages].sort())
     for (const href of owned) expect(CONSOLE_PAGES).not.toContain(href)

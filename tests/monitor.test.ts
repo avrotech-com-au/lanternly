@@ -4,8 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '@/lib/db'
 import {
   addWatched, alertRecipients, fetchStats, listStatsDays, recordStats, refreshStats, setStatsKey, certLevel, checkSite, checkUrl, cleanSiteUrl, daysLeft, getWatched, isBehind, latestVersion, listChecks, recordCert, recordCheck,
-  removeWatched, runDueChecks, setAlertSenderForTests, updateWatched, uptime, type Alert,
+  listWatched, removeWatched, runDueChecks, setAlertSenderForTests, syncDeployerSites, updateWatched, uptime, type Alert,
 } from '@/lib/monitor'
+import { deleteClubRow, insertClub, saveServer, updateClub } from '@/lib/clubs'
 import { createAdmin } from '@/lib/auth'
 import { saveSettings } from '@/lib/settings'
 import { clubStatsKey } from '@/lib/statsKey'
@@ -260,5 +261,64 @@ describe('who and what', () => {
     expect(await latestVersion()).toBe('')
     // The Avrosphere plugin's newest release wins over the deployer's current version (here a beta of an older one).
     saveSettings({ plugins: 'avrosphere', defaultImage: 'ghcr.io/avrotech-com-au/avrosphere-shared:1.1.0-beta.db926184fa' })
+  })
+})
+
+describe("a deployer app's custom domains and user numbers", () => {
+  function makeApp(customDomains: string[]) {
+    const old = db().prepare("SELECT id FROM servers WHERE name = 'S1'").get() as { id: number } | undefined
+    const serverId = old?.id ?? saveServer({ name: 'S1', host: '10.0.0.1', port: 22, username: 'deployer', hostKey: 'ssh-ed25519 AAAAtest', publicIp: '10.0.0.1', maxClubs: 5, acceptsNew: true })
+    saveSettings({ baseDomain: 'avro.site' })
+    return insertClub({
+      name: 'votes', displayName: 'Votes', serverId, status: 'running', image: '', modules: [], customDomains,
+      secrets: {}, extraEnv: '', timezone: 'Australia/Sydney', memoryMb: 128, ownerEmail: '', ownerName: '', notes: '',
+      kind: 'app', appRepo: 'example-org/votes', appBranch: 'main', appDockerfile: 'Dockerfile', appPort: 3000, appHealthPath: '/', appAutoDeploy: true,
+    })
+  }
+  beforeEach(() => { db().exec("DELETE FROM clubs WHERE name = 'votes'") })
+
+  it('watches each custom domain on its own row, follows changes and takes over a hand-added row', () => {
+    const outside = addWatched('By hand', 'https://votes.example.com.au')
+    setStatsKey(outside.id, STATS_KEY)
+    const club = makeApp(['votes.example.com.au', 'www.votes.example.com.au'])
+    syncDeployerSites()
+    const rows = () => listWatched().filter((w) => w.clubId === club.id)
+    expect(rows().map((w) => [w.url, w.customDomain, w.healthPath]).sort()).toEqual([
+      ['https://votes.avro.site', false, '/'],
+      ['https://votes.example.com.au', true, '/'],
+      ['https://www.votes.example.com.au', true, '/'],
+    ])
+    // The hand-added row is kept (same id, its history) and stops using its own key.
+    expect(getWatched(outside.id)).toMatchObject({ clubId: club.id, customDomain: true, name: 'Votes (votes.example.com.au)', hasStatsKey: false })
+    // A custom-domain row can't be removed by hand; it goes when the domain does.
+    removeWatched(outside.id)
+    expect(getWatched(outside.id)).not.toBeNull()
+    updateClub(club.id, { customDomains: ['www.votes.example.com.au'] })
+    syncDeployerSites()
+    expect(rows().map((w) => w.url).sort()).toEqual(['https://votes.avro.site', 'https://www.votes.example.com.au'])
+    updateClub(club.id, { appPublic: false })
+    syncDeployerSites()
+    expect(rows()).toEqual([])
+    updateClub(club.id, { appPublic: true })
+    syncDeployerSites()
+    deleteClubRow(club.id)
+    expect(rows()).toEqual([])
+  })
+
+  it('reads user numbers for an app only on its main address and only once a key is saved', async () => {
+    const club = makeApp([])
+    db().prepare('INSERT INTO watched_sites (name, url, club_id, health_path, created_at) VALUES (?, ?, ?, ?, ?)').run('Votes', origin, club.id, '/', new Date().toISOString())
+    db().prepare('INSERT INTO watched_sites (name, url, domain_of, health_path, created_at) VALUES (?, ?, ?, ?, ?)').run('Votes (alias)', `${origin}/`.replace('127.0.0.1', 'localhost').replace(/\/$/, ''), club.id, '/', new Date().toISOString())
+    const [main, alias] = [listWatched().find((w) => w.clubId === club.id && !w.customDomain)!, listWatched().find((w) => w.customDomain)!]
+    statsCalls = 0
+    await checkSite(main.id)
+    expect(statsCalls).toBe(0)
+    setStatsKey(main.id, STATS_KEY)
+    setStatsKey(alias.id, STATS_KEY)
+    await checkSite(main.id)
+    await checkSite(alias.id)
+    expect(statsCalls).toBe(1)
+    expect(getWatched(main.id)).toMatchObject({ members: numbers.members, staff: 4, statsError: '' })
+    expect(getWatched(alias.id)).toMatchObject({ members: null })
   })
 })

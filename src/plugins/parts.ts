@@ -43,3 +43,15 @@ export function publicPage() {
   for (const p of PLUGINS) if (on.has(p.id) && p.publicPage) { const P = pluginParts(p.id).PublicPage; if (P) return P }
   return null
 }
+
+/** Monitoring parts of the plugins that are on. */
+export function monitorParts(): NonNullable<PluginParts['monitor']>[] {
+  const on = enabledPlugins()
+  return PLUGINS.filter((p) => on.has(p.id)).map((p) => pluginParts(p.id).monitor).filter((x): x is NonNullable<PluginParts['monitor']> => !!x)
+}
+
+/** Costs page sections of the plugins that are on. */
+export function costsSections(): NonNullable<PluginParts['costs']>[] {
+  const on = enabledPlugins()
+  return PLUGINS.filter((p) => on.has(p.id)).map((p) => pluginParts(p.id).costs).filter((x): x is NonNullable<PluginParts['costs']> => !!x)
+}

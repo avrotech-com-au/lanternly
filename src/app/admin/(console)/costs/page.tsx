@@ -1,5 +1,8 @@
 import Link from 'next/link'
-import { requireOwner, requirePlugin } from '@/lib/guards'
+import { requireOwner, requirePluginPage } from '@/lib/guards'
+import { pluginOn } from '@/plugins'
+import { costsSections } from '@/plugins/parts'
+import { hostingCosts } from '@/plugins/server'
 import { listClubs, listServers } from '@/lib/clubs'
 import { mailReady } from '@/lib/mail'
 import { alertRecipients } from '@/lib/monitor'
@@ -9,7 +12,7 @@ import { BUDGET_NAME, IAM_POLICY, costSource } from '@/plugins/aws/costs/aws'
 import { currentEstimate } from '@/plugins/aws/costs/estimate'
 import { ACTUAL_LEVELS, creditSummary, isSpike, summarise } from '@/plugins/aws/costs/report'
 import { costCurrency, lastAttempt, latestSnapshot, moneyFormatter, typedCredits } from '@/plugins/aws/costs/service'
-import { CURRENCIES, currencySymbol } from '@/plugins/aws/money'
+import { CURRENCIES, currencyOf, currencySymbol } from '@/plugins/aws/money'
 import type { Snapshot } from '@/plugins/aws/costs/report'
 import { isFakeEngine } from '@/lib/engine'
 import { ActionForm } from '@/components/ActionForm'
@@ -28,12 +31,13 @@ const change = (cur: number, last: number) => {
   return pct === 0 ? 'same as last month' : `${pct > 0 ? '+' : ''}${pct}% on last month`
 }
 
-/** Bars, one series. Hover a bar for its value (title). The last bar can be marked as still counting. */
-function Bars({ rows, partialLast, line, label, width = 640 }: { rows: { key: string; label: string; amount: number }[]; partialLast?: boolean; line?: { amount: number; label: string }; label: string; width?: number }) {
+/** Bars: what is paid (solid) in front of what was charged (pale; the difference is what credits
+ *  covered). Hover a bar for its values (title). The last bar can be marked as still counting. */
+function Bars({ rows, partialLast, line, label, width = 640 }: { rows: { key: string; label: string; amount: number; charges?: number }[]; partialLast?: boolean; line?: { amount: number; label: string }; label: string; width?: number }) {
   const fmtMoney = moneyFormatter()
   if (!rows.length) return null
   const W = width, H = 160, top = 14, bottom = 22, gap = 2
-  const max = Math.max(...rows.map((r) => r.amount), line?.amount ?? 0, 0.01) * 1.1
+  const max = Math.max(...rows.map((r) => Math.max(r.amount, r.charges ?? 0)), line?.amount ?? 0, 0.01) * 1.1
   const bw = W / rows.length
   const y = (v: number) => top + (H - top - bottom) * (1 - v / max)
   const base = H - bottom
@@ -42,17 +46,21 @@ function Bars({ rows, partialLast, line, label, width = 640 }: { rows: { key: st
     <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={label} style={{ display: 'block' }}>
       <line x1={0} x2={W} y1={base} y2={base} stroke="var(--line-2, var(--line))" strokeWidth={1} />
       {rows.map((r, i) => {
-        const h = Math.max(0, base - y(Math.max(0, r.amount)))
         const x = i * bw + gap / 2
         const w = Math.max(1, bw - gap)
-        const rad = Math.min(4, w / 2, h)
+        const bar = (v: number, opacity: number) => {
+          const h = Math.max(0, base - y(Math.max(0, v)))
+          const rad = Math.min(4, w / 2, h)
+          return h > 0 ? <path d={`M${x},${base} V${base - h + rad} Q${x},${base - h} ${x + rad},${base - h} H${x + w - rad} Q${x + w},${base - h} ${x + w},${base - h + rad} V${base} Z`} fill="var(--accent)" opacity={opacity} /> : null
+        }
         const partial = partialLast && i === rows.length - 1
+        const covered = r.charges !== undefined && r.charges - r.amount >= 0.005
         return (
           <g key={r.key}>
-            <title>{`${r.label}: ${fmtMoney(r.amount)}${partial ? ' so far' : ''}`}</title>
+            <title>{`${r.label}${partial ? ' so far' : ''}: ${covered ? `${fmtMoney(r.charges!)} charged, ${fmtMoney(r.charges! - r.amount)} covered by credits, ${fmtMoney(r.amount)} paid` : fmtMoney(r.amount)}`}</title>
             <rect x={i * bw} y={top} width={bw} height={base - top} fill="transparent" />
-            {h > 0 && <path d={`M${x},${base} V${base - h + rad} Q${x},${base - h} ${x + rad},${base - h} H${x + w - rad} Q${x + w},${base - h} ${x + w},${base - h + rad} V${base} Z`}
-              fill="var(--accent)" opacity={partial ? 0.4 : 1} />}
+            {covered && bar(r.charges!, partial ? 0.12 : 0.25)}
+            {bar(r.amount, partial ? 0.4 : 1)}
             {i % every === 0 && <text x={i * bw + bw / 2} y={H - 6} textAnchor="middle" fontSize={10} fill="var(--muted)">{r.label}</text>}
           </g>
         )
@@ -77,9 +85,46 @@ function rateLine(snap: Snapshot | null) {
   return <>In {name} at {snap.rate.toFixed(4)} per US$ ({why}).</>
 }
 
+/** Every hosting plugin's month side by side, when there are two or more in the same currency. */
+function AllHosting() {
+  const costs = hostingCosts()
+  if (costs.length < 2 || new Set(costs.map((c) => c.currency)).size > 1) return null
+  const fmtMoney = moneyFormatter(currencyOf(costs[0].currency))
+  const soFar = costs.reduce((n, c) => n + c.soFar, 0)
+  const projected = costs.reduce((n, c) => n + c.projected, 0)
+  return (
+    <div className="card">
+      <h2>All hosting</h2>
+      <div className="grid cols-3" style={{ marginBottom: 8 }}>
+        <div className="card" style={{ marginBottom: 0 }}><div className="stat">{fmtMoney(soFar)}</div><div className="stat-label">so far this month</div></div>
+        <div className="card" style={{ marginBottom: 0 }}><div className="stat">{fmtMoney(projected)}</div><div className="stat-label">you&apos;ll pay this month</div></div>
+      </div>
+      <div className="table-wrap"><table className="pc pc-quiet">
+        <thead><tr><th>Where</th><th style={{ textAlign: 'right' }}>So far</th><th style={{ textAlign: 'right' }}>This month</th></tr></thead>
+        <tbody>{costs.map((c) => <tr key={c.name}><td className="pc-title">{c.name}</td><td className="pc-break" aria-hidden="true" /><td style={{ textAlign: 'right' }} data-label="So far">{fmtMoney(c.soFar)}</td><td className="pc-end" style={{ textAlign: 'right' }}><strong>{fmtMoney(c.projected)}</strong></td></tr>)}</tbody>
+      </table></div>
+      <p className="help">Railway bills by its own period (it can start mid-month); each line uses its own. Details for each are below.</p>
+    </div>
+  )
+}
+
 export default async function CostsPage() {
   await requireOwner()
-  requirePlugin('aws')
+  requirePluginPage('/admin/costs')
+  const sections = costsSections().map((x, i) => <x.Section key={i} />)
+  if (!pluginOn('aws')) {
+    return (
+      <>
+        <div className="page-head"><div><h1>Costs</h1><p className="muted">What your hosting costs, and where this month is heading.</p></div></div>
+        <AllHosting />
+        {sections}
+      </>
+    )
+  }
+  return <AwsCosts extra={<><AllHosting />{sections}</>} />
+}
+
+async function AwsCosts({ extra }: { extra: React.ReactNode }) {
   const s = getSettings()
   const configured = !!costSource()
   const snap = latestSnapshot()
@@ -98,7 +143,11 @@ export default async function CostsPage() {
   const estimate = currentEstimate()
   const alloc = estimate?.alloc ?? null
   const pctUsed = budget > 0 && sum ? Math.round((sum.monthToDate / budget) * 100) : null
-  const forecastOver = budget > 0 && sum ? sum.forecast > budget : false
+  // What you pay this month: with credits in play AWS's forecast is no use (it leaves them out).
+  const forecast = cr?.payForecast ?? sum?.forecast ?? 0
+  const forecastNote = cr?.payForecastFrom === 'credits' ? "charges at the last week's pace, less the credits that will cover them" : sum?.forecastFrom === 'estimate' ? 'straight-line: AWS has too little history' : 'from AWS'
+  const forecastOver = budget > 0 && sum ? forecast > budget : false
+  const anyCovered = !!sum && [...sum.monthly, ...sum.daily].some((r) => r.charges - r.amount >= 0.005)
   const policy = IAM_POLICY
 
   return (
@@ -152,27 +201,29 @@ export default async function CostsPage() {
       {configured && !snap && !attempt && <div className="notice">No numbers yet. Press <strong>Refresh now</strong>.</div>}
       {isFakeEngine() && !s.costAccessKeyId && <div className="notice">Practice mode: these are made-up numbers in the shape AWS sends.</div>}
 
+      {!(sum && snap) && extra}
       {sum && snap && (
         <>
-          {creditsSoon && cr && <div className="notice warn">AWS credits {cr.runsOutWhy === 'expires' ? `expire on ${dayName(cr.runsOut!)}` : `run out around ${dayName(cr.runsOut!)}`} ({fmtMoney(cr.left!)} left). After that you pay the full charges: about {fmtMoney(cr.chargesForecast)} a month at the current rate.</div>}
+          {creditsSoon && cr && <div className="notice warn">AWS credits {cr.runsOutWhy === 'expires' ? `expire on ${dayName(cr.runsOut!)}` : `run out around ${dayName(cr.runsOut!)}`} ({fmtMoney(cr.left!)} left). After that you pay the full charges: about {fmtMoney(cr.monthlyCharges)} a month at the last week&apos;s pace{alloc ? `, of which ${fmtMoney(alloc.planTotal)} is the Lightsail plans` : ''}.</div>}
           {(forecastOver || (pctUsed !== null && pctUsed >= 80) || isSpike(sum.lastDay, sum.spikeMin)) && (
             <div className={`notice ${pctUsed !== null && pctUsed >= 100 ? 'bad' : 'warn'}`}>
               {pctUsed !== null && pctUsed >= 100 ? `Over budget: ${fmtMoney(sum.monthToDate)} of ${fmtMoney(budget)} so far this month.`
                 : pctUsed !== null && pctUsed >= 80 ? `${pctUsed}% of the budget is used so far this month.`
-                : forecastOver ? `Heading over budget: the forecast is ${fmtMoney(sum.forecast)} against ${fmtMoney(budget)}.` : ''}
+                : forecastOver ? `Heading over budget: the forecast is ${fmtMoney(forecast)} against ${fmtMoney(budget)}.` : ''}
               {isSpike(sum.lastDay, sum.spikeMin) && sum.lastDay && ` Spend jumped on ${dayName(sum.lastDay.day)}: ${fmtMoney(sum.lastDay.amount)} against ${fmtMoney(sum.lastDay.averageBefore)} a day the week before.`}
             </div>
           )}
 
           <div className="grid cols-3" style={{ marginBottom: 16 }}>
             <div className="card" style={{ marginBottom: 0 }}><div className="stat">{fmtMoney(sum.monthToDate)}</div><div className="stat-label">you pay for {monthName(sum.month)} so far{cr && cr.thisMonth.credits + cr.thisMonth.discounts > 0 ? `: ${fmtMoney(cr.thisMonth.charges)} charged, ${fmtMoney(cr.thisMonth.credits + cr.thisMonth.discounts)} covered by credits` : ''}{pctUsed !== null ? `. ${pctUsed}% of the budget` : ''}</div></div>
-            <div className="card" style={{ marginBottom: 0 }}><div className="stat" style={forecastOver ? { color: 'var(--bad)' } : undefined}>{fmtMoney(sum.forecast)}</div><div className="stat-label">you&apos;ll pay this month (forecast{sum.forecastFrom === 'estimate' ? ', straight-line: AWS has too little history' : ''}){cr && cr.chargesForecast - sum.forecast >= 0.5 ? `. Without credits: ${fmtMoney(cr.chargesForecast)}` : ''}{budget > 0 ? `. Budget ${fmtMoney(budget)}` : ''}</div></div>
-            <div className="card" style={{ marginBottom: 0 }}><div className="stat">{fmtMoney(sum.lastMonth)}</div><div className="stat-label">you paid last month{cr && cr.lastMonth.credits + cr.lastMonth.discounts > 0 ? `, after ${fmtMoney(cr.lastMonth.credits + cr.lastMonth.discounts)} of credits` : ''}{change(sum.forecast, sum.lastMonth) ? ` (forecast ${change(sum.forecast, sum.lastMonth)})` : ''}</div></div>
+            <div className="card" style={{ marginBottom: 0 }}><div className="stat" style={forecastOver ? { color: 'var(--bad)' } : undefined}>{fmtMoney(forecast)}</div><div className="stat-label">you&apos;ll pay this month (forecast: {forecastNote}){cr && cr.chargesForecast - forecast >= 0.5 ? `. Charges before credits: ${fmtMoney(cr.chargesForecast)}` : ''}{budget > 0 ? `. Budget ${fmtMoney(budget)}` : ''}</div></div>
+            <div className="card" style={{ marginBottom: 0 }}><div className="stat">{fmtMoney(sum.lastMonth)}</div><div className="stat-label">you paid last month{cr && cr.lastMonth.credits + cr.lastMonth.discounts > 0 ? `, after ${fmtMoney(cr.lastMonth.credits + cr.lastMonth.discounts)} of credits` : ''}{change(forecast, sum.lastMonth) ? ` (forecast ${change(forecast, sum.lastMonth)})` : ''}</div></div>
             {cr && cr.left !== null
               ? <div className="card" style={{ marginBottom: 0 }}><div className="stat" style={creditsSoon ? { color: 'var(--warn)' } : undefined}>{fmtMoney(cr.left)}</div><div className="stat-label">credits left{cr.runsOut ? `, ${cr.runsOutWhy === 'expires' ? 'expire' : 'last until about'} ${dayName(cr.runsOut)} ${cr.runsOut.slice(0, 4)}` : ''}</div></div>
               : <div className="card" style={{ marginBottom: 0 }}><div className="stat">{alloc ? fmtMoney(alloc.planTotal) : '–'}</div><div className="stat-label">a month at Lightsail plan prices ({snap.resources.filter((r) => r.kind === 'instance').length} VMs, {snap.resources.filter((r) => r.kind === 'bucket').length} bucket)</div></div>}
           </div>
           {budget > 0 && pctUsed !== null && <div className={`bar${pctUsed >= 100 ? ' high' : ''}`} style={{ marginBottom: 16 }} title={`${pctUsed}% of the budget`}><span style={{ width: `${Math.min(100, pctUsed)}%` }} /></div>}
+          {extra}
 
           {cr && !cr.none && (
             <div className="card">
@@ -183,28 +234,29 @@ export default async function CostsPage() {
                     <p style={{ marginTop: 0 }}><strong>{fmtMoney(cr.left)}</strong> of credits left{cr.leftFrom === 'aws free plan' ? ' on the AWS free plan (read from AWS)' : ` (typed on ${cr.leftAsOf}, less credits used since)`}.
                       {cr.usePerDay > 0 && <> Used at about {fmtMoney(cr.usePerDay)} a day.</>}
                       {cr.runsOut && <> {cr.runsOutWhy === 'expires' ? `They expire on ${dayName(cr.runsOut)} ${cr.runsOut.slice(0, 4)}` : `At that pace they last until about ${dayName(cr.runsOut)} ${cr.runsOut.slice(0, 4)}`}{cr.expires && cr.runsOutWhy !== 'expires' ? ` (expiry ${cr.expires})` : ''}.</>}
-                      {' '}After that, AWS charges about <strong>{fmtMoney(cr.chargesForecast)}</strong> a month at the current rate.</p>
+                      {' '}After that, AWS charges about <strong>{fmtMoney(cr.monthlyCharges)}</strong> a month ({fmtMoney(cr.chargesPerDay)} a day, the last week&apos;s charges before credits){alloc && alloc.planTotal > 0 ? <>: {fmtMoney(alloc.planTotal)} for the Lightsail plans below, the rest is tax and the other lines under <strong>By AWS service</strong></> : null}.</p>
                   ) : (
                     <p className="muted small" style={{ marginTop: 0 }}>How much credit is left isn&apos;t known: AWS can&apos;t report what is left of a credit code. Type it under <strong>Budget and alerts</strong> to see how long it lasts.</p>
                   )}
-                  <div className="table-wrap"><table>
+                  <div className="table-wrap"><table className="pc pc-quiet">
                     <thead><tr><th>Month</th><th style={{ textAlign: 'right' }}>Charges</th><th style={{ textAlign: 'right' }}>Credits</th><th style={{ textAlign: 'right' }}>You paid</th></tr></thead>
                     <tbody>{[...cr.months].reverse().map((m) => (
-                      <tr key={m.month}><td>{monthName(m.month, true)} {m.month.slice(0, 4)}{m.month === sum.month ? <span className="muted small"> so far</span> : null}</td>
-                        <td style={{ textAlign: 'right' }}>{fmtMoney(m.charges)}</td>
-                        <td className="muted" style={{ textAlign: 'right' }}>{m.credits + m.discounts > 0 ? `−${fmtMoney(m.credits + m.discounts)}` : '–'}</td>
-                        <td style={{ textAlign: 'right' }}><strong>{fmtMoney(m.pay)}</strong></td></tr>
+                      <tr key={m.month}><td className="pc-title">{monthName(m.month, true)} {m.month.slice(0, 4)}{m.month === sum.month ? <span className="muted small"> so far</span> : null}</td>
+                        <td className="pc-break" aria-hidden="true" />
+                        <td style={{ textAlign: 'right' }} data-label="Charges">{fmtMoney(m.charges)}</td>
+                        <td className="muted" style={{ textAlign: 'right' }} data-label="Credits">{m.credits + m.discounts > 0 ? `−${fmtMoney(m.credits + m.discounts)}` : '–'}</td>
+                        <td className="pc-end" style={{ textAlign: 'right' }}><strong>{fmtMoney(m.pay)}</strong></td></tr>
                     ))}</tbody>
                   </table></div>
                 </div>
                 <div>
                   <h3 style={{ marginTop: 0 }}>Free tier this month</h3>
                   {cr.freeTier.length ? (
-                    <div className="table-wrap"><table>
+                    <div className="table-wrap"><table className="pc">
                       <thead><tr><th>What</th><th style={{ textAlign: 'right' }}>Used of free</th></tr></thead>
                       <tbody>{cr.freeTier.slice(0, 12).map((f, i) => (
-                        <tr key={i}><td>{f.service}<div className="muted small">{f.description}</div>{f.over && <span className="badge warn">{f.actual > f.limit ? 'over: the rest is charged' : 'heading over this month'}</span>}</td>
-                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{+f.actual.toFixed(2)} of {+f.limit.toFixed(2)} {f.unit}<div className="muted small">{f.pct}%</div></td></tr>
+                        <tr key={i}><td className="pc-title">{f.service}<div className="muted small">{f.description}</div>{f.over && <span className="badge warn">{f.actual > f.limit ? 'over: the rest is charged' : 'heading over this month'}</span>}</td>
+                          <td className="pc-end" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{+f.actual.toFixed(2)} of {+f.limit.toFixed(2)} {f.unit}<div className="muted small">{f.pct}%</div></td></tr>
                       ))}</tbody>
                     </table></div>
                   ) : <p className="muted small">Nothing is using the free tier this month.</p>}
@@ -215,25 +267,25 @@ export default async function CostsPage() {
           )}
 
           <div className="card">
-            <h2>What you pay each day, last 31 days</h2>
-            <Bars label="AWS spend per day" width={900} partialLast rows={sum.daily.map((d) => ({ key: d.day, label: dayName(d.day), amount: d.amount }))} />
-            <p className="help">Days are UTC, as AWS counts them. Today (paler) is still counting; AWS updates its numbers a few times a day.</p>
+            <h2>Each day, last 31 days</h2>
+            <Bars label="AWS spend per day" width={900} partialLast rows={sum.daily.map((d) => ({ key: d.day, label: dayName(d.day), amount: d.amount, charges: d.charges }))} />
+            <p className="help">{anyCovered ? 'Solid is what you pay; the pale part above it is what credits covered. ' : ''}Days are UTC, as AWS counts them. Today (paler) is still counting; AWS updates its numbers a few times a day.</p>
           </div>
 
           <div className="grid cols-2">
             <div className="card">
-              <h2>By AWS service <span className="muted small" style={{ fontWeight: 400 }}>after credits</span></h2>
+              <h2>By AWS service <span className="muted small" style={{ fontWeight: 400 }}>{sum.beforeCredits ? 'charges, before credits' : 'after credits'}</span></h2>
               <div className="table-wrap"><table>
                 <thead><tr><th>Service</th><th style={{ textAlign: 'right' }}>{monthName(sum.month, true)} so far</th><th style={{ textAlign: 'right' }}>Last month</th></tr></thead>
-                <tbody>{sum.services.map((l) => <tr key={l.name}><td>{l.name}</td><td style={{ textAlign: 'right' }}>{fmtMoney(l.amount)}</td><td className="muted" style={{ textAlign: 'right' }}>{fmtMoney(l.lastAmount)}</td></tr>)}
+                <tbody>{sum.services.map((l) => <tr key={l.name}><td className="pc-title">{l.name}</td><td className="pc-end" style={{ textAlign: 'right' }}>{fmtMoney(l.amount)}</td><td className="pc-break" aria-hidden="true" /><td className="muted" style={{ textAlign: 'right' }} data-label="Last month">{fmtMoney(l.lastAmount)}</td></tr>)}
                   {!sum.services.length && <tr><td colSpan={3} className="muted">Nothing charged yet this month.</td></tr>}</tbody>
               </table></div>
             </div>
             <div className="card">
-              <h2>Lightsail</h2>
+              <h2>Lightsail{sum.beforeCredits && <span className="muted small" style={{ fontWeight: 400 }}> charges, before credits</span>}</h2>
               <div className="table-wrap"><table>
                 <thead><tr><th>Part</th><th style={{ textAlign: 'right' }}>{monthName(sum.month, true)} so far</th><th style={{ textAlign: 'right' }}>Last month</th></tr></thead>
-                <tbody>{sum.lightsail.map((l) => <tr key={l.name}><td>{l.name}</td><td style={{ textAlign: 'right' }}>{fmtMoney(l.amount)}</td><td className="muted" style={{ textAlign: 'right' }}>{fmtMoney(l.lastAmount)}</td></tr>)}
+                <tbody>{sum.lightsail.map((l) => <tr key={l.name}><td className="pc-title">{l.name}</td><td className="pc-end" style={{ textAlign: 'right' }}>{fmtMoney(l.amount)}</td><td className="pc-break" aria-hidden="true" /><td className="muted" style={{ textAlign: 'right' }} data-label="Last month">{fmtMoney(l.lastAmount)}</td></tr>)}
                   {!sum.lightsail.length && <tr><td colSpan={3} className="muted">No Lightsail charges yet.</td></tr>}</tbody>
               </table></div>
             </div>
@@ -243,14 +295,15 @@ export default async function CostsPage() {
             <div className="card">
               <h2>Each project, a month (estimate)</h2>
               <p className="muted small" style={{ marginTop: 0 }}>Its services&apos; shares below added up. The deployer and AI share is split evenly between projects with something running, not per service.</p>
-              <div className="table-wrap"><table>
+              <div className="table-wrap"><table className="pc pc-quiet">
                 <thead><tr><th>Project</th><th style={{ textAlign: 'right' }}>Services</th><th style={{ textAlign: 'right' }}>VM share</th><th style={{ textAlign: 'right' }}>Backups</th><th style={{ textAlign: 'right' }}>Deployer and AI</th><th style={{ textAlign: 'right' }}>Total</th></tr></thead>
                 <tbody>{estimate.projects.map((p) => (
                   <tr key={p.id}>
-                    <td><Link href={`/admin/projects/${p.id}`}>{p.name}</Link></td>
-                    <td style={{ textAlign: 'right' }}>{p.services}</td>
-                    <td style={{ textAlign: 'right' }}>{fmtMoney(p.vm)}</td><td style={{ textAlign: 'right' }}>{fmtMoney(p.bucket)}</td><td style={{ textAlign: 'right' }}>{fmtMoney(p.shared)}</td>
-                    <td style={{ textAlign: 'right' }}><strong>{fmtMoney(p.total)}</strong></td>
+                    <td className="pc-title"><Link href={`/admin/projects/${p.id}`}>{p.name}</Link></td>
+                    <td className="pc-break" aria-hidden="true" />
+                    <td style={{ textAlign: 'right' }} data-label="Services">{p.services}</td>
+                    <td style={{ textAlign: 'right' }} data-label="VM">{fmtMoney(p.vm)}</td><td style={{ textAlign: 'right' }} data-label="Backups">{fmtMoney(p.bucket)}</td><td style={{ textAlign: 'right' }} data-label="Deployer and AI">{fmtMoney(p.shared)}</td>
+                    <td className="pc-end" style={{ textAlign: 'right' }}><strong>{fmtMoney(p.total)}</strong></td>
                   </tr>
                 ))}</tbody>
               </table></div>
@@ -261,14 +314,15 @@ export default async function CostsPage() {
             <h2>Each site, a month (estimate)</h2>
             <p className="muted small" style={{ marginTop: 0 }}>The sites share VMs, so AWS can&apos;t split the bill by site. This splits the plan prices: each server&apos;s VM by the memory of the running sites on it, the bucket by each site&apos;s backup size, and the other VMs (the deployer, with the AI assistant) evenly between running sites. Paused sites only pay for their backups.</p>
             {alloc && alloc.unmatched.length > 0 && <div className="notice warn">No Lightsail VM found for {alloc.unmatched.map((v) => v.name).join(', ')}: its public IP under <Link href="/admin/servers">Servers</Link> doesn&apos;t match any VM in {s.costRegion}. Its sites show no VM share.</div>}
-            <div className="table-wrap"><table>
+            <div className="table-wrap"><table className="pc pc-quiet">
               <thead><tr><th>Site</th><th>Server</th><th style={{ textAlign: 'right' }}>VM share</th><th style={{ textAlign: 'right' }}>Backups</th><th style={{ textAlign: 'right' }}>Deployer and AI</th><th style={{ textAlign: 'right' }}>Total</th></tr></thead>
               <tbody>{alloc?.sites.map((c) => (
                 <tr key={c.id}>
-                  <td><Link href={`/admin/clubs/${c.id}`}>{c.displayName}</Link> <span className="muted small mono">{c.name}</span></td>
-                  <td className="muted">{c.server}</td>
-                  <td style={{ textAlign: 'right' }}>{fmtMoney(c.vm)}</td><td style={{ textAlign: 'right' }}>{fmtMoney(c.bucket)}</td><td style={{ textAlign: 'right' }}>{fmtMoney(c.shared)}</td>
-                  <td style={{ textAlign: 'right' }}><strong>{fmtMoney(c.total)}</strong></td>
+                  <td className="pc-title"><Link href={`/admin/clubs/${c.id}`}>{c.displayName}</Link> <span className="muted small mono">{c.name}</span></td>
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="muted" data-label="Server">{c.server}</td>
+                  <td style={{ textAlign: 'right' }} data-label="VM">{fmtMoney(c.vm)}</td><td style={{ textAlign: 'right' }} data-label="Backups">{fmtMoney(c.bucket)}</td><td style={{ textAlign: 'right' }} data-label="Deployer and AI">{fmtMoney(c.shared)}</td>
+                  <td className="pc-end" style={{ textAlign: 'right' }}><strong>{fmtMoney(c.total)}</strong></td>
                 </tr>
               ))}
                 {!alloc?.sites.length && <tr><td colSpan={6} className="muted">No sites yet.</td></tr>}</tbody>
@@ -278,19 +332,19 @@ export default async function CostsPage() {
           <div className="grid cols-2">
             <div className="card">
               <h2>Lightsail plans</h2>
-              <div className="table-wrap"><table>
+              <div className="table-wrap"><table className="pc pc-quiet">
                 <thead><tr><th>Name</th><th>Plan</th><th>Used for</th><th style={{ textAlign: 'right' }}>A month</th></tr></thead>
                 <tbody>{snap.resources.map((r) => {
                   const server = alloc ? [...alloc.serverVm.entries()].find(([, vm]) => vm === r || (vm.name === r.name && vm.kind === r.kind)) : undefined
                   const used = r.kind === 'bucket' ? 'Backups' : server ? `Server ${servers.find((v) => v.id === server[0])?.name ?? ''}` : 'Deployer, AI, other'
-                  return <tr key={`${r.kind}:${r.name}`}><td className="mono small">{r.name}{r.state && !/^(running|ok)$/i.test(r.state) ? <span className="badge warn" style={{ marginLeft: 6 }}>{r.state}</span> : null}</td><td className="muted">{r.plan}</td><td className="muted">{used}</td><td style={{ textAlign: 'right' }}>{fmtMoney(r.monthlyUsd * snap.rate)}</td></tr>
+                  return <tr key={`${r.kind}:${r.name}`}><td className="mono small pc-title">{r.name}{r.state && !/^(running|ok)$/i.test(r.state) ? <span className="badge warn" style={{ marginLeft: 6 }}>{r.state}</span> : null}</td><td className="pc-break" aria-hidden="true" /><td className="muted" data-label="Plan">{r.plan}</td><td className="muted" data-label="Used for">{used}</td><td className="pc-end" style={{ textAlign: 'right' }}>{fmtMoney(r.monthlyUsd * snap.rate)}</td></tr>
                 })}</tbody>
               </table></div>
             </div>
             <div className="card">
               <h2>Each month</h2>
-              <Bars label="AWS spend per month" width={440} partialLast rows={sum.monthly.map((m) => ({ key: m.month, label: monthName(m.month, true), amount: m.amount }))} line={budget > 0 ? { amount: budget, label: `budget ${fmtMoney(budget)}` } : undefined} />
-              <p className="help">Earlier months at this snapshot&apos;s rate. This month (paler) is so far.</p>
+              <Bars label="AWS spend per month" width={440} partialLast rows={sum.monthly.map((m) => ({ key: m.month, label: monthName(m.month, true), amount: m.amount, charges: m.charges }))} line={budget > 0 ? { amount: budget, label: `budget ${fmtMoney(budget)}` } : undefined} />
+              <p className="help">{anyCovered ? 'Solid is what you paid; the pale part above it is what credits covered. ' : ''}Earlier months at this snapshot&apos;s rate. This month (paler) is so far.</p>
             </div>
           </div>
 
