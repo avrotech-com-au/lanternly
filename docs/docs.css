@@ -143,3 +143,5 @@ ol.steps>li:last-child::after{display:none}
 }
 @media (max-width:480px){.brand span:not(.brand-docs){display:none}.pager{grid-template-columns:1fr}.pager .next{text-align:left}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.side{transition:none}}
+
+.shot{margin:0 0 24px}.shot img{display:block;width:100%;height:auto;border:1px solid #2a2a30;border-radius:12px;background:#f4f4f5}.shot figcaption{margin-top:8px;color:var(--muted);font-size:14px}
