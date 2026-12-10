@@ -106,16 +106,17 @@ export default async function BackupsPage() {
       {configured && (
         <div className="card">
           <h2>Sites</h2>
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc">
             <thead><tr><th>Site</th><th>Schedule</th><th>Last good backup</th><th>Backups</th><th>In the bucket</th><th></th></tr></thead>
             <tbody>{rows.map(({ c, newest, last, overdue, due, count, bytes }) => (
               <tr key={c.id}>
-                <td><Link href={`/admin/clubs/${c.id}`}>{c.displayName}</Link> <span className="muted small mono">{c.name}</span></td>
-                <td className="muted">{scheduleLabel(c)}</td>
-                <td>{newest ? fmtTime(newest.startedAt) : <span className="muted">none yet</span>}</td>
-                <td className="muted">{count}</td>
-                <td className="muted">{fmtBytes(bytes)}</td>
-                <td>
+                <td className="pc-title"><Link href={`/admin/clubs/${c.id}`}>{c.displayName}</Link> <span className="muted small mono">{c.name}</span></td>
+                <td className="pc-break" aria-hidden="true" />
+                <td className="muted" data-label="Schedule">{scheduleLabel(c)}</td>
+                <td data-label="Last good backup">{newest ? fmtTime(newest.startedAt) : <span className="muted">none yet</span>}</td>
+                <td className="muted" data-label="Backups">{count}</td>
+                <td className="muted" data-label="In the bucket">{fmtBytes(bytes)}</td>
+                <td className="pc-end">
                   {last?.status === 'failed' && <span className="badge bad" title={last.error}>last one failed</span>}
                   {last?.status === 'running' && <span className="badge info">backing up</span>}
                   {overdue && <span className="badge warn" style={{ marginLeft: 4 }}>overdue</span>}

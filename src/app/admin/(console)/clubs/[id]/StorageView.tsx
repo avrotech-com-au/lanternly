@@ -1,11 +1,10 @@
 import Link from 'next/link'
 import { getServer, type Club } from '@/lib/clubs'
-import { clubDomains } from '@/lib/clubEnv'
+import { serviceDomains, subdomainOf } from '@/lib/addresses'
 import { maskedLog } from '@/lib/logs'
 import { OP_LABELS, listOperations } from '@/lib/ops'
 import { linksToDb, S3_MAX_BUCKETS, S3_MEMORY_MAX, S3_MEMORY_MIN, s3VarsShown } from '@/lib/projects'
 import { appsUsing, projectOf } from '@/lib/services'
-import { getSettings } from '@/lib/settings'
 import { backupsReady } from '@/lib/backups/run'
 import { ActionForm } from '@/components/ActionForm'
 import { AutoRefresh } from '@/components/AutoRefresh'
@@ -36,7 +35,7 @@ export function StorageView({ club, can }: { club: Club; can: { operate: boolean
   const running = club.status === 'running'
   const users = appsUsing(club.id)
   const links = linksToDb(club.id)
-  const domain = club.appPublic ? clubDomains(club, getSettings().baseDomain)[0] : null
+  const domain = club.appPublic ? serviceDomains(club)[0] : null
   const publicUrl = domain ? `https://${domain}` : null
   const pct = club.pgSizeBytes !== null ? Math.round((club.pgSizeBytes / (club.pgQuotaMb * 1024 * 1024)) * 100) : null
   const quotaGb = club.pgQuotaMb / 1024
@@ -80,7 +79,7 @@ export function StorageView({ club, can }: { club: Club; can: { operate: boolean
                     <div className="field"><label htmlFor="memoryMb">Memory (MB)</label><input id="memoryMb" name="memoryMb" type="number" min={S3_MEMORY_MIN} max={S3_MEMORY_MAX} defaultValue={club.memoryMb} /><div className="help">Changing it restarts the storage (a few seconds).</div></div>
                     <div className="field"><label htmlFor="quotaGb">Quota (GB)</label><input id="quotaGb" name="quotaGb" type="number" min={1} max={2000} step={1} defaultValue={quotaGb} /><div className="help">Emails at 80% and 100%. Writes never stop; the server&apos;s disk is the real limit.</div></div>
                   </div>
-                  <label className="small" style={{ fontWeight: 400, marginBottom: 14 }}><input type="checkbox" name="web" defaultChecked={club.appPublic} /> Give it a web address (<span className="mono">{club.name}.{getSettings().baseDomain}</span>) with HTTPS, so browsers can load files from public buckets and signed links</label>
+                  <label className="small" style={{ fontWeight: 400, marginBottom: 14 }}><input type="checkbox" name="web" defaultChecked={club.appPublic} /> Give it a web address (<span className="mono">{subdomainOf(club)}</span>) with HTTPS, so browsers can load files from public buckets and signed links</label>
                   <div className="field"><label htmlFor="notes">Notes (only shown here)</label><textarea id="notes" name="notes" defaultValue={club.notes} style={{ fontFamily: 'inherit', fontSize: 'inherit' }} /></div>
                 </ActionForm>
               </Popup>
@@ -148,18 +147,19 @@ export function StorageView({ club, can }: { club: Club; can: { operate: boolean
             </Popup>
           )}
         </div>
-        <div className="table-wrap"><table>
+        <div className="table-wrap"><table className="pc">
           <thead><tr><th>Bucket</th><th>Who can read</th><th>Files</th><th>Size</th><th>Used by</th><th></th></tr></thead>
           <tbody>{club.s3Buckets.map((b) => {
             const by = usersOf(b.name)
             return (
               <tr key={b.name}>
-                <td className="mono">{b.name}</td>
-                <td>{b.public ? <span className="badge warn">Anyone with the link</span> : 'Apps only'}</td>
-                <td>{b.objects ?? '–'}</td>
-                <td>{fmtSize(b.bytes)}</td>
-                <td>{by.length ? by.map((a, i) => <span key={a.id}>{i ? ', ' : ''}<Link href={`/admin/clubs/${a.id}`}>{a.displayName}</Link></span>) : <span className="muted">–</span>}</td>
-                <td><div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>{can.operate && running && !busy && (
+                <td className="mono pc-title">{b.name}</td>
+                <td className="pc-break" aria-hidden="true" />
+                <td data-label="Who can read">{b.public ? <span className="badge warn">Anyone with the link</span> : 'Apps only'}</td>
+                <td data-label="Files">{b.objects ?? '–'}</td>
+                <td data-label="Size">{fmtSize(b.bytes)}</td>
+                <td data-label="Used by">{by.length ? by.map((a, i) => <span key={a.id}>{i ? ', ' : ''}<Link href={`/admin/clubs/${a.id}`}>{a.displayName}</Link></span>) : <span className="muted">–</span>}</td>
+                <td className="pc-act"><div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>{can.operate && running && !busy && (
                   <Popup label="Access" icon="key" title={`Who can read ${b.name}`}>
                     <ActionForm action={bucketAccessAction} submit="Save" busy="Queuing…">
                       <input type="hidden" name="id" value={club.id} /><input type="hidden" name="bucket" value={b.name} />
@@ -225,12 +225,12 @@ export function StorageView({ club, can }: { club: Club; can: { operate: boolean
       <div className="card">
         <h2>History</h2>
         {ops.length === 0 ? <p className="muted" style={{ margin: 0 }}>Nothing yet.</p> : (
-          <div className="table-wrap"><table>
+          <div className="table-wrap"><table className="pc pc-tl">
             <thead><tr><th>What</th><th>Result</th><th>When</th><th>By</th><th></th></tr></thead>
             <tbody>{ops.map((o) => (
               <tr key={o.id}>
-                <td>{OP_LABELS[o.kind]}</td><td><OpBadge status={o.status} /></td><td className="muted">{fmtTime(o.createdAt)}</td><td className="muted">{o.createdBy}</td>
-                <td><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
+                <td className="pc-title">{OP_LABELS[o.kind]}</td><td className="pc-end"><OpBadge status={o.status} /></td><td className="pc-break" aria-hidden="true" /><td className="muted pc-sub">{fmtTime(o.createdAt)}</td><td className="muted pc-sub">{o.createdBy}</td>
+                <td className="pc-sub"><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
               </tr>
             ))}</tbody>
           </table></div>

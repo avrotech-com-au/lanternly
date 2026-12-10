@@ -3,7 +3,7 @@ import { type Admin, requireAdmin } from './auth'
 import { type SiteLevel, canBuildInProject, canSeeProject, canSite, isOwner } from './access'
 import { type Club, getClub } from './clubs'
 import { type Project, getProject, serviceIds } from './projects'
-import { type PluginId, hiddenByPlugin, pluginOn } from '@/plugins'
+import { type PluginId, hiddenByPlugin, pageOn, pluginOn } from '@/plugins'
 
 // The checks pages, server actions and API routes call. The rules themselves
 // live in lib/access.ts. Anything a person isn't allowed to reach answers
@@ -58,4 +58,9 @@ export function requirePlugin(id: PluginId): void {
 /** The same, for server actions that report instead of throwing: the reason, or null when the plugin is on. */
 export function pluginOffError(id: PluginId): string | null {
   return pluginOn(id) ? null : 'That part of the deployer is turned off under Settings › Plugins.'
+}
+
+/** A page several plugins can fill (Costs: AWS, Railway) answers "not found" only while all of them are off. */
+export function requirePluginPage(href: string): void {
+  if (!pageOn(href)) notFound()
 }

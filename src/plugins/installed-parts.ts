@@ -4,7 +4,11 @@
 
 import type { PluginParts } from './types'
 import { awsParts } from './aws/parts' // plugin:aws
+import { railwayParts } from './railway/parts' // plugin:railway
+import { synergyParts } from './synergy/parts' // plugin:synergy
 
 export const INSTALLED_PARTS: Record<string, PluginParts> = {
   aws: awsParts, // plugin:aws
+  railway: railwayParts, // plugin:railway
+  synergy: synergyParts, // plugin:synergy
 }

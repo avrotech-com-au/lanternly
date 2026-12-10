@@ -303,19 +303,24 @@ export function pickServer(opts: { forApps?: boolean } = {}): ServerRow | null {
   }
   return best
 }
-export function saveServer(s: { id?: number; name: string; host: string; port: number; username: string; hostKey: string; publicIp: string; maxClubs: number; acceptsNew: boolean; memoryMb?: number }): number {
+export function saveServer(s: { id?: number; name: string; host: string; port: number; username: string; hostKey: string; publicIp: string; maxClubs: number; acceptsNew: boolean; memoryMb?: number; domain?: string; baseAlias?: boolean }): number {
   if (s.id) {
     db().prepare('UPDATE servers SET name = ?, host = ?, port = ?, username = ?, host_key = ?, public_ip = ?, max_clubs = ?, accepts_new = ?, memory_mb = ? WHERE id = ?')
       .run(s.name, s.host, s.port, s.username, s.hostKey, s.publicIp, s.maxClubs, s.acceptsNew ? 1 : 0, s.memoryMb ?? 0, s.id)
+    if (s.domain !== undefined) db().prepare('UPDATE servers SET domain = ?, base_alias = ? WHERE id = ?').run(s.domain, s.baseAlias ? 1 : 0, s.id)
     return s.id
   }
-  const info = db().prepare('INSERT INTO servers (name, host, port, username, host_key, public_ip, max_clubs, accepts_new, memory_mb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(s.name, s.host, s.port, s.username, s.hostKey, s.publicIp, s.maxClubs, s.acceptsNew ? 1 : 0, s.memoryMb ?? 0, now())
+  const info = db().prepare('INSERT INTO servers (name, host, port, username, host_key, public_ip, max_clubs, accepts_new, memory_mb, domain, base_alias, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(s.name, s.host, s.port, s.username, s.hostKey, s.publicIp, s.maxClubs, s.acceptsNew ? 1 : 0, s.memoryMb ?? 0, s.domain ?? '', s.baseAlias ? 1 : 0, now())
   return Number(info.lastInsertRowid)
 }
 export function deleteServer(id: number): string | null {
   if ((db().prepare('SELECT COUNT(*) AS n FROM clubs WHERE server_id = ?').get(id) as { n: number }).n > 0) return 'Move or remove its sites first.'
   if ((db().prepare('SELECT COUNT(*) AS n FROM projects WHERE server_id = ?').get(id) as { n: number }).n > 0) return 'Remove its projects first.'
+  const moving = db().prepare("SELECT COUNT(*) AS n FROM moves WHERE (from_server_id = ? OR to_server_id = ?) AND status IN ('copying', 'ready', 'switching', 'moved')").get(id, id) as { n: number }
+  if (moving.n > 0) return 'A project is moving to or from it, or its old copies are still kept there: finish or clean up that move first.'
+  if ((db().prepare('SELECT COUNT(*) AS n FROM forwards WHERE server_id = ?').get(id) as { n: number }).n > 0) return 'It still passes old addresses on to another server (see its card). Wait until they end first.'
+  db().prepare('DELETE FROM moves WHERE from_server_id = ? OR to_server_id = ?').run(id, id)
   db().prepare('DELETE FROM servers WHERE id = ?').run(id)
   return null
 }

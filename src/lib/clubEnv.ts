@@ -16,12 +16,18 @@ export type ClubSecrets = {
   registryToken?: string
 } & PluginSecrets
 
-/** Main address first: the first custom domain when there is one, else the subdomain. */
-export function clubDomains(club: { name: string; customDomains: string[]; appPublic?: boolean }, baseDomain: string): string[] {
+/**
+ * Main address first: the first custom domain when there is one, else the subdomain.
+ * `alsoUnder`: a second domain the service also answers under (a server renamed from
+ * the base domain to its own keeps <name>.<base domain> working). Most code wants
+ * serviceDomains() in lib/addresses.ts, which reads both from the service's server.
+ */
+export function clubDomains(club: { name: string; customDomains: string[]; appPublic?: boolean }, baseDomain: string, alsoUnder = ''): string[] {
   // An app with no web address has no domains at all.
   if (club.appPublic === false) return []
   const sub = `${club.name}.${baseDomain}`
-  return [...club.customDomains, sub].filter((d, i, all) => all.indexOf(d) === i)
+  const extra = alsoUnder && alsoUnder !== baseDomain ? [`${club.name}.${alsoUnder}`] : []
+  return [...club.customDomains, sub, ...extra].filter((d, i, all) => all.indexOf(d) === i)
 }
 
 export function envToText(env: Record<string, string>): string {

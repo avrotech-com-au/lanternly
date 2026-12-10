@@ -10,6 +10,8 @@ import { SubmitButton } from '@/components/SubmitButton'
 import { Icon } from '@/components/Icon'
 import { Popup, Toolbar } from '@/components/Popup'
 import { requireAdmin } from '@/lib/auth'
+import { monitorParts } from '@/plugins/parts'
+import { watchedVisible } from '@/plugins/server'
 import { canSeeSite, isOwner } from '@/lib/access'
 import { filterSites, groupSites, labelsBySite, listLabels, parseShow, type MonitorLabel } from '@/lib/monitorLabels'
 import { addWatchedAction, checkNowAction, saveAlertSettingsAction, saveLabelsAction, saveWatchedAction } from './actions'
@@ -29,16 +31,30 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
   const settings = getSettings()
   const current = await latestVersion()
   const states = new Map(listClubs().map((c) => [c.id, c.status]))
-  // Outside sites and other people's sites are for owners only.
-  const sites = listWatched().filter((s) => owner || canSeeSite(admin, s.clubId))
+  // Outside sites and other people's sites are for owners only. Rows a plugin keeps
+  // (Railway services) are shown in that plugin's own section instead.
+  const watched = listWatched().filter((s) => !s.managedBy && (owner || canSeeSite(admin, s.clubId)))
+  const parts = monitorParts()
+  // Plugin rows count in the tiles at the top too.
+  const managed = listWatched().filter((s) => s.managedBy && (owner || watchedVisible(admin, s)))
+  const managedChecked = managed.filter((s) => isChecked(s, states))
+  const managedDown = managedChecked.filter((s) => s.status === 'down').length
+  // A custom domain's checks are shown inside its site's row, not as a second site.
+  const mainIds = new Set(watched.filter((s) => s.clubId !== null && !s.customDomain).map((s) => s.clubId))
+  const domainsOf = new Map<number, typeof watched>()
+  for (const d of watched) if (d.customDomain && d.clubId !== null && mainIds.has(d.clubId)) domainsOf.set(d.clubId, [...(domainsOf.get(d.clubId) ?? []), d])
+  const sites = watched.filter((s) => !(s.customDomain && s.clubId !== null && mainIds.has(s.clubId)))
+  const extra = (s: (typeof sites)[number]) => (s.clubId !== null && !s.customDomain ? domainsOf.get(s.clubId) ?? [] : [])
   const checked = sites.filter((s) => isChecked(s, states))
-  const down = checked.filter((s) => s.status === 'down')
+  // A site counts as down when its own address or one of its custom domains is.
+  const downDomains = (s: (typeof sites)[number]) => extra(s).filter((d) => isChecked(d, states) && d.status === 'down')
+  const down = checked.filter((s) => s.status === 'down' || downDomains(s).length > 0)
   const behind = checked.filter((s) => isBehind(s.version, current))
   const counted = sites.filter((s) => s.members !== null)
   const totalMembers = counted.reduce((n, s) => n + (s.members ?? 0), 0)
   const totalStaff = counted.reduce((n, s) => n + (s.staff ?? 0), 0)
   const emailOn = mailReady()
-  const order = (s: (typeof sites)[number]) => (!isChecked(s, states) ? 3 : s.status === 'down' ? 0 : s.fails > 0 ? 1 : 2)
+  const order = (s: (typeof sites)[number]) => (!isChecked(s, states) ? 3 : s.status === 'down' || downDomains(s).length ? 0 : s.fails > 0 ? 1 : 2)
   const rows = [...sites].sort((a, b) => order(a) - order(b))
   // Labels: one table per label (a site with several is in each), "No label" last.
   const labels = listLabels()
@@ -69,19 +85,29 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
     const week = uptime(s.id, 24 * 7)
     const own = (bySite.get(s.id) ?? []).map((id) => labelById.get(id)).filter((l): l is MonitorLabel => !!l)
     const others = listView ? own : own.filter((l) => l.id !== group?.id)
+    const domains = extra(s)
+    const domainsDown = downDomains(s)
+    // The certificate that runs out first, among the address and its custom domains.
+    const certSite = [s, ...domains].filter((x) => x.certExpiresAt).sort((a, b) => String(a.certExpiresAt).localeCompare(String(b.certExpiresAt)))[0] ?? s
     return (
       <tr key={s.id}>
         <td>
-          <Link href={`/admin/monitor/${s.id}`}><strong>{s.name}</strong></Link><div className="muted small">{s.url.replace(/^https:\/\//, '')} · {s.clubId !== null ? 'this deployer' : 'hosted elsewhere'}</div>
+          <Link href={`/admin/monitor/${s.id}`}><strong>{s.name}</strong></Link><div className="muted small">{s.url.replace(/^https:\/\//, '')} · {s.clubId !== null ? (s.customDomain ? 'this deployer, custom domain' : 'this deployer') : 'hosted elsewhere'}</div>
+          {domains.map((d) => {
+            const dOn = isChecked(d, states)
+            const dot = !dOn ? '' : d.status === 'down' ? 'bad' : d.fails > 0 ? 'warn' : d.status === 'up' ? 'ok' : ''
+            return <div key={d.id} className="small"><span className={`mon-dot ${dot}`} aria-hidden="true" /><Link href={`/admin/monitor/${d.id}`}>{d.url.replace(/^https:\/\//, '')}</Link> <span className="muted">· custom domain</span></div>
+          })}
           {others.length > 0 && <div className="lbl-also">{!listView && <span className="muted small">also in</span>}{others.map((l) => <LabelChip key={l.id} name={l.name} color={l.color} />)}</div>}
         </td>
-        <td><StatusBadge site={s} checked={on} />{on && s.status === 'down' && s.statusSince && <div className="muted small">since {ago(s.statusSince)}</div>}</td>
-        <td>{on && s.lastMs !== null && s.status !== 'down' ? `${s.lastMs} ms` : <span className="muted">–</span>}</td>
-        <td>{week.percent === null ? <span className="muted">–</span> : `${week.percent}%`}</td>
-        <td>{s.members !== null ? <>{s.members.toLocaleString('en')}<div className="muted small">+ {s.staff ?? 0} staff</div></> : <span className="muted" title={s.statsError || (s.clubId === null && !s.hasStatsKey ? 'Add a key on the site\'s page to see its numbers' : '')}>–</span>}</td>
-        <td>{s.version ? <>{s.version}{isBehind(s.version, current) && <span className="badge warn" style={{ marginLeft: 6 }}>Behind</span>}</> : <span className="muted" title={s.hasHealth ? '' : 'The site has no /api/health, so its home page is checked instead'}>{s.lastCheckedAt && !s.hasHealth ? 'Not reported' : '–'}</span>}</td>
-        <td><CertCell site={s} /></td>
-        <td className="muted small">{ago(s.lastCheckedAt) || '–'}</td>
+        <td className="mon-status"><StatusBadge site={s} checked={on} />{on && s.status === 'down' && s.statusSince && <div className="muted small">since {ago(s.statusSince)}</div>}{domainsDown.length > 0 && <div className="bad-text small">Domain down</div>}</td>
+        <td className="mon-break" aria-hidden="true" />
+        <td data-label="Speed">{on && s.lastMs !== null && s.status !== 'down' ? `${s.lastMs} ms` : <span className="muted">–</span>}</td>
+        <td data-label="Up, 7 days">{week.percent === null ? <span className="muted">–</span> : `${week.percent}%`}</td>
+        <td data-label="Users">{s.members !== null ? <>{s.members.toLocaleString('en')}<div className="muted small">+ {s.staff ?? 0} staff</div></> : <span className="muted" title={s.statsError || (s.clubId === null && !s.hasStatsKey ? 'Add a key on the site\'s page to see its numbers' : '')}>–</span>}</td>
+        <td data-label="Version">{s.version ? <>{s.version}{isBehind(s.version, current) && <span className="badge warn" style={{ marginLeft: 6 }}>Behind</span>}</> : <span className="muted" title={s.hasHealth ? '' : 'The site has no /api/health, so its home page is checked instead'}>{s.lastCheckedAt && !s.hasHealth ? 'Not reported' : '–'}</span>}</td>
+        <td data-label="Certificate"><CertCell site={certSite} /></td>
+        <td className="muted small" data-label="Checked">{ago(s.lastCheckedAt) || '–'}</td>
         {owner && <td className="row-actions">
           <Popup label="Edit" icon="edit" title={`Edit ${s.name}`} subtitle={<>{s.url.replace(/^https:\/\//, '')} · {s.clubId !== null ? 'run by this deployer' : 'hosted elsewhere'}</>}>
             <ActionForm action={saveWatchedAction} submit="Save">
@@ -106,6 +132,7 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
   const head = <thead><tr><th>Site</th><th>Status</th><th>Speed</th><th>Up, 7 days</th><th>Users</th><th>Version</th><th>Certificate</th><th>Checked</th>{owner && <th><span className="sr-only">Edit</span></th>}</tr></thead>
   return (
     <>
+      {/* On phones the CSS turns each row into a card (.mon-table, max-width 760px). */}
       <AutoRefresh seconds={30} />
       <div className="page-head">
         <div><h1>Monitoring</h1><p className="muted">Every site is checked every {settings.monitorMinutes} minute{settings.monitorMinutes === 1 ? '' : 's'}: the ones this deployer runs, and any site you add that is hosted somewhere else.</p></div>
@@ -133,9 +160,11 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
         </Toolbar>}
       </div>
 
+      {parts.map((x, i) => x.Notices ? <x.Notices key={i} access={admin} /> : null)}
+
       <div className="grid cols-3" style={{ marginBottom: 16 }}>
-        <div className="card" style={{ marginBottom: 0 }}><div className="stat">{checked.length - down.length} of {checked.length}</div><div className="stat-label">sites up</div></div>
-        <div className="card" style={{ marginBottom: 0 }}><div className="stat" style={down.length ? { color: 'var(--bad)' } : undefined}>{down.length}</div><div className="stat-label">down right now</div></div>
+        <div className="card" style={{ marginBottom: 0 }}><div className="stat">{checked.length + managedChecked.length - down.length - managedDown} of {checked.length + managedChecked.length}</div><div className="stat-label">sites up</div></div>
+        <div className="card" style={{ marginBottom: 0 }}><div className="stat" style={down.length + managedDown ? { color: 'var(--bad)' } : undefined}>{down.length + managedDown}</div><div className="stat-label">down right now</div></div>
         <div className="card" style={{ marginBottom: 0 }}><div className="stat">{counted.length ? totalMembers.toLocaleString('en') : '–'}</div><div className="stat-label">{counted.length ? `members across ${counted.length} site${counted.length === 1 ? '' : 's'}, plus ${totalStaff.toLocaleString('en')} staff` : 'members (no site reports numbers yet)'}</div></div>
         <div className="card" style={{ marginBottom: 0 }}><div className="stat">{behind.length}</div><div className="stat-label">behind{current ? ` the newest version, ${current}` : ' the newest version'}</div></div>
       </div>
@@ -155,11 +184,11 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
         </div>
       )}
 
-      {rows.length === 0 ? <div className="card"><p className="muted" style={{ margin: 0 }}>{owner ? 'Nothing is being watched yet. Add a site below, or create one under Sites.' : 'None of your sites are being watched yet.'}</p></div>
+      {rows.length === 0 ? (managed.length ? null : <div className="card"><p className="muted" style={{ margin: 0 }}>{owner ? 'Nothing is being watched yet. Add a site below, or create one under Sites.' : 'None of your sites are being watched yet.'}</p></div>)
         : groups.every((g) => g.sites.length === 0) ? <div className="card"><p className="muted" style={{ margin: 0 }}>No sites match. <Link href={href(listView ? 'list' : undefined, new Set())}>Show all</Link></p></div>
         : groups.map((g) => {
           const on = g.sites.filter((s) => isChecked(s, states))
-          const gDown = on.filter((s) => s.status === 'down').length
+          const gDown = on.filter((s) => s.status === 'down' || downDomains(s).length > 0).length
           const gBehind = on.filter((s) => isBehind(s.version, current)).length
           const table = <div className="table-wrap"><table className="mon-table">{colgroup}{head}<tbody>{g.sites.map((s) => siteRow(s, g.label))}</tbody></table></div>
           if (listView) return <div className="card" key="list">{table}</div>
@@ -179,6 +208,7 @@ export default async function MonitorPage({ searchParams }: { searchParams: Prom
           )
         })}
 
+      {parts.map((x, i) => x.Section ? <x.Section key={i} access={admin} /> : null)}
     </>
   )
 }

@@ -17,15 +17,18 @@ import { getSettings } from '@/lib/settings'
 export type CostPeriod = { start: string; total: number; groups: Record<string, number> }
 
 export type RawCosts = {
-  /** Up to 6 whole months plus this one, by AWS service. */
+  /** Up to 6 whole months plus this one, by AWS service (charges before credits when `chargesOnly`). */
   monthly: CostPeriod[]
   /** The last 31 days (this one partial), by record type (Usage, Credit, Tax…). */
   daily: CostPeriod[]
   /** The same months as `monthly`, by record type: charges before credits, credits, refunds, tax.
    *  Missing in snapshots made before credits were shown. */
   recordTypes?: CostPeriod[]
-  /** Last month and this one, Lightsail only, by usage type. */
+  /** Last month and this one, Lightsail only, by usage type (before credits when `chargesOnly`). */
   lightsail: CostPeriod[]
+  /** True when `monthly` and `lightsail` leave credits and refunds out, so they show what each
+   *  service charges. Older snapshots have them after credits (often all A$0 on credits). */
+  chargesOnly?: boolean
   /** Forecast spend for the rest of this month (null when AWS can't forecast yet). */
   forecastRest: number | null
   currency: string
@@ -63,6 +66,11 @@ export interface CostSource {
 }
 
 export const BUDGET_NAME = 'avro-deployer-monthly'
+
+/** Record types that take money off a bill rather than charge it. Credits are applied per service,
+ *  so a by-service report without this filter shows A$0 for everything while credits last. */
+export const OFF_RECORD_TYPES = ['Credit', 'Refund', 'Discount', 'BundledDiscount']
+const chargesOnly = { Not: { Dimensions: { Key: 'RECORD_TYPE' as const, Values: OFF_RECORD_TYPES } } }
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10)
 const utcDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()))
@@ -125,10 +133,10 @@ export class AwsCostSource implements CostSource {
     const metric = ['UnblendedCost']
     const byRecord = [{ Type: 'DIMENSION' as const, Key: 'RECORD_TYPE' }]
     const [monthly, daily, lightsail, recordTypes] = await Promise.all([
-      this.usage({ TimePeriod: r.monthly, Granularity: 'MONTHLY', Metrics: metric, GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }] }),
+      this.usage({ TimePeriod: r.monthly, Granularity: 'MONTHLY', Metrics: metric, GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }], Filter: chargesOnly }),
       this.usage({ TimePeriod: r.daily, Granularity: 'DAILY', Metrics: metric, GroupBy: byRecord }),
       this.usage({ TimePeriod: r.lightsail, Granularity: 'MONTHLY', Metrics: metric, GroupBy: [{ Type: 'DIMENSION', Key: 'USAGE_TYPE' }],
-        Filter: { Dimensions: { Key: 'SERVICE', Values: ['Amazon Lightsail'] } } }),
+        Filter: { And: [{ Dimensions: { Key: 'SERVICE', Values: ['Amazon Lightsail'] } }, chargesOnly] } }),
       this.usage({ TimePeriod: r.recordTypes, Granularity: 'MONTHLY', Metrics: metric, GroupBy: byRecord }),
     ])
     let forecastRest: number | null = null
@@ -143,7 +151,7 @@ export class AwsCostSource implements CostSource {
       }
     } else forecastRest = 0
     const currency = monthly[0]?.Total?.UnblendedCost?.Unit || monthly[0]?.Groups?.[0]?.Metrics?.UnblendedCost?.Unit || 'USD'
-    return { monthly: toPeriods(monthly), daily: toPeriods(daily), lightsail: toPeriods(lightsail), recordTypes: toPeriods(recordTypes), forecastRest, currency }
+    return { monthly: toPeriods(monthly), daily: toPeriods(daily), lightsail: toPeriods(lightsail), recordTypes: toPeriods(recordTypes), forecastRest, currency, chargesOnly: true }
   }
 
   async resources(): Promise<LightsailResource[]> {
@@ -250,20 +258,24 @@ export class FakeCostSource implements CostSource {
       daily.push({ start: ymd(d), total: sum(groups), groups })
     }
     const split = (t: number) => ({ 'Amazon Lightsail': Math.round(t * 0.93 * 100) / 100, 'AWS Cost Explorer': 0.12, Tax: Math.round((t * 0.07 - 0.12) * 100) / 100 })
+    // What is paid each month (after credits); `monthly` and `lightsail` are the charges before them, as AWS sends them.
+    const paid: { start: string; total: number }[] = []
     const monthly: CostPeriod[] = []
     for (let m = monthStart(today, -6); m <= monthStart(today); m = monthStart(m, 1)) {
       const days = m.getTime() === monthStart(today).getTime() ? today.getUTCDate() - 0.6 : new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 0)).getUTCDate()
       const t = Math.round(perDay * days * 100) / 100
-      monthly.push({ start: ymd(m), total: t, groups: split(t) })
+      paid.push({ start: ymd(m), total: t })
+      const charged = sum(split3(t)) - split3(t).Credit
+      monthly.push({ start: ymd(m), total: Math.round(charged * 100) / 100, groups: split(charged) })
     }
     const ls = (t: number) => {
       const l = Math.round(t * 0.93 * 100) / 100
       return { start: '', total: l, groups: { 'APS2-BundleUsage:8GB': Math.round(l * 0.72 * 100) / 100, 'APS2-BundleUsage:2GB': Math.round(l * 0.2 * 100) / 100, 'APS2-BucketBundleUsage:100GB': Math.round(l * 0.06 * 100) / 100, 'APS2-DataXfer-Out-Bytes': Math.round(l * 0.02 * 100) / 100 } }
     }
     const lightsail = monthly.slice(-2).map((m) => ({ ...ls(m.total), start: m.start }))
-    const recordTypes = monthly.map((m) => { const groups = split3(m.total); return { start: m.start, total: sum(groups), groups } })
+    const recordTypes = paid.map((m) => { const groups = split3(m.total); return { start: m.start, total: sum(groups), groups } })
     const rest = Math.max(0, (new Date(`${r.forecast.End}T00:00:00Z`).getTime() - new Date(`${r.forecast.Start}T00:00:00Z`).getTime()) / 86_400_000)
-    return { monthly, daily, lightsail, recordTypes, forecastRest: Math.round(perDay * rest * 100) / 100, currency: 'USD' }
+    return { monthly, daily, lightsail, recordTypes, forecastRest: Math.round(perDay * rest * 100) / 100, currency: 'USD', chargesOnly: true }
   }
   async resources(): Promise<LightsailResource[]> {
     return [

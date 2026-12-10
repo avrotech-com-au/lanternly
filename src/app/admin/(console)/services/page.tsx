@@ -1,8 +1,7 @@
 import Link from 'next/link'
 import { imageDisplay } from '@/lib/apps/imageRef'
 import { clubCount, listClubs, listServers } from '@/lib/clubs'
-import { clubDomains } from '@/lib/clubEnv'
-import { getSettings } from '@/lib/settings'
+import { serviceDomains } from '@/lib/addresses'
 import { LiveServer } from '@/components/LiveServer'
 import { ClubBadge, fmtTime } from '@/components/ui'
 import { Icon } from '@/components/Icon'
@@ -26,7 +25,6 @@ export default async function ClubsPage() {
   const clubs = visibleTo(admin, listClubs(), (c) => c.id).filter((c) => !hiddenByPlugin(c, plugins))
   // Servers, releases and roll-outs are for owners; everyone else just sees their sites.
   const servers = owner ? listServers() : []
-  const settings = getSettings()
   const places = servers.reduce((n, s) => n + s.max_clubs, 0)
   const projectName = new Map(listProjects().map((p) => [p.id, p.displayName]))
   const parts = owner ? sitesPageParts() : []
@@ -75,25 +73,26 @@ export default async function ClubsPage() {
           <p className="muted" style={{ margin: 0 }}>{owner ? `No ${one}s yet. Create the first one with “New ${parts.some((p) => p.ToolbarEnd) ? one : 'app'}”.` : `No ${one}s have been shared with you yet. Ask an owner to add some under People.`}</p>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="pc">
               <thead><tr><th>{label === 'Sites' ? 'Site' : 'Service'}</th><th>Project</th><th>Address</th><th>Status</th><th>Add-ons</th><th>Version</th><th>Created</th></tr></thead>
               <tbody>
                 {clubs.map((c) => {
-                  const main = clubDomains(c, settings.baseDomain)[0]
+                  const main = serviceDomains(c)[0]
                   const kind = serviceKindParts(c.kind)
                   return (
                     <tr key={c.id}>
-                      <td><Link href={`/admin/clubs/${c.id}`}><strong>{c.displayName}</strong></Link><div className="muted small">{c.name}</div></td>
-                      <td>{c.projectId ? <Link href={`/admin/projects/${c.projectId}`}>{projectName.get(c.projectId) ?? '–'}</Link> : <span className="muted">–</span>}</td>
-                      <td>{c.kind === 'postgres' ? <span className="mono muted small">{c.name}:5432 (inside its project)</span> : !main ? <span className="mono muted small">{c.name}:{c.kind === 'minio' ? 9000 : c.appPort} (inside its project)</span> : <a href={`https://${main}`} target="_blank" rel="noreferrer">{main}</a>}</td>
-                      <td><ClubBadge status={c.status} /></td>
-                      <td>{c.kind === 'app' ? <span className="badge">{c.appImageRef ? 'Image' : 'App'}</span> : c.kind === 'postgres' ? <span className="badge info">PostgreSQL</span> : c.kind === 'minio' ? <span className="badge info">S3 storage</span> : kind?.Addons ? <kind.Addons club={c} /> : <span className="muted">–</span>}</td>
-                      <td title={c.kind === 'app' ? (c.appImageRef ? c.image : `${c.appRepo} @ ${c.appBranch}`) : c.image}>
+                      <td className="pc-title"><Link href={`/admin/clubs/${c.id}`}><strong>{c.displayName}</strong></Link><div className="muted small">{c.name}</div></td>
+                      <td className="pc-break" aria-hidden="true" />
+                      <td data-label="Project">{c.projectId ? <Link href={`/admin/projects/${c.projectId}`}>{projectName.get(c.projectId) ?? '–'}</Link> : <span className="muted">–</span>}</td>
+                      <td data-label="Address">{c.kind === 'postgres' ? <span className="mono muted small">{c.name}:5432 (inside its project)</span> : !main ? <span className="mono muted small">{c.name}:{c.kind === 'minio' ? 9000 : c.appPort} (inside its project)</span> : <a href={`https://${main}`} target="_blank" rel="noreferrer">{main}</a>}</td>
+                      <td className="pc-end"><ClubBadge status={c.status} /></td>
+                      <td data-label="Add-ons">{c.kind === 'app' ? <span className="badge">{c.appImageRef ? 'Image' : 'App'}</span> : c.kind === 'postgres' ? <span className="badge info">PostgreSQL</span> : c.kind === 'minio' ? <span className="badge info">S3 storage</span> : kind?.Addons ? <kind.Addons club={c} /> : <span className="muted">–</span>}</td>
+                      <td data-label="Version" title={c.kind === 'app' ? (c.appImageRef ? c.image : `${c.appRepo} @ ${c.appBranch}`) : c.image}>
                         {c.kind === 'app' && c.appImageRef ? <span className="mono">{imageDisplay(c.appImageRef)}</span> : c.kind === 'app' ? <><span className="mono">{shaOfImage(c.image).slice(0, 7) || '–'}</span> <span className="muted small">{c.appBranch}</span></> : c.kind === 'postgres' ? <span className="mono">{c.image}</span> : c.kind === 'minio' ? <span className="muted small">{c.s3Buckets.map((b) => b.name).join(', ')}</span> : kind?.Version ? <kind.Version club={c} owner={owner} /> : <span className="mono">{c.image}</span>}
                         {c.testSite && <span className="badge info" style={{ marginLeft: 6 }}>test site</span>}
                         {c.pinned && <span className="badge" style={{ marginLeft: 6 }}>pinned</span>}
                       </td>
-                      <td className="muted">{fmtTime(c.createdAt)}</td>
+                      <td className="muted" data-label="Created">{fmtTime(c.createdAt)}</td>
                     </tr>
                   )
                 })}

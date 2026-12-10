@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import { audit } from '@/lib/audit'
 import { projectFor, requireOwner, siteFor } from '@/lib/guards'
 import { getClub, getServer, listClubs, serverRoomError, updateClub, type Club } from '@/lib/clubs'
-import { enqueue, hasPendingOperation, syncProjectNetworks } from '@/lib/ops'
+import { enqueue, hasPendingOperation, queueRestart, syncProjectNetworks } from '@/lib/ops'
 import {
   PG_VERSIONS, createProjectRow, deleteProject, getProject, getProjectByName, linksOfApp, pgImage, pgVersionOf, updateProject,
 } from '@/lib/projects'
@@ -203,7 +203,7 @@ function storageFor(found: Awaited<ReturnType<typeof siteFor>>, needRunning = fa
 /** Apps using a storage restart to pick up a change in what it gives them (its web address). */
 function restartStorageUsers(club: Club, by: string) {
   for (const app of appsUsing(club.id)) {
-    if ((app.status === 'running' || app.status === 'paused') && !hasPendingOperation(app.id)) enqueue(app, 'configure', by)
+    if (app.status === 'running' || app.status === 'paused') queueRestart(app, by)
   }
 }
 

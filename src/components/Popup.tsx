@@ -23,7 +23,7 @@ function useHost() {
  * A plain form inside (Delete, Stop watching…) closes it as it's sent.
  * `sticky` keeps the toast until it's closed (for messages holding a key).
  */
-export function Popup({ label, short, title, subtitle, icon, primary, danger, panel, menu, sticky, children }: {
+export function Popup({ label, short, title, subtitle, icon, primary, danger, panel, menu, sticky, hash, children }: {
   label: string
   /** A shorter label for the phone toolbar. */
   short?: string
@@ -35,6 +35,8 @@ export function Popup({ label, short, title, subtitle, icon, primary, danger, pa
   panel?: boolean
   menu?: boolean
   sticky?: boolean
+  /** Opens on arrival when the address ends in #<hash> (the phone's + button and Home shortcuts link here). */
+  hash?: string
   children: React.ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -46,6 +48,12 @@ export function Popup({ label, short, title, subtitle, icon, primary, danger, pa
   const close = useCallback(() => ref.current?.close(), [])
   const done = useCallback((message?: string) => { close(); if (message) setToast(message) }, [close])
   const ctx = useMemo(() => ({ done }), [done])
+
+  useEffect(() => {
+    if (!hash || !host || window.location.hash !== `#${hash}`) return
+    history.replaceState(null, '', window.location.pathname + window.location.search)
+    open()
+  }, [hash, host]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!toast || sticky) return

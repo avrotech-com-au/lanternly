@@ -108,6 +108,45 @@ export type PlatformSettings = {
   provisionMaxServers: number
   /** Internal: the last check for Lightsail VMs tagged as ours that the deployer doesn't know (JSON). */
   provisionCheck: string
+  /** Railway plugin: a workspace token (read only by the deployer's choice: Railway has no read-only tokens). */
+  railwayToken: string
+  /** The workspace the token belongs to, as Railway names it. */
+  railwayWorkspaceId: string
+  railwayWorkspaceName: string
+  /** The Railway projects being followed (JSON: [{ id, name, link }], link = a deployer project id or 0). */
+  railwayProjects: string
+  /** The Railway plan for the projection: '' = as Railway reports it, or pro / hobby / free. */
+  railwayPlan: string
+  /** The plan Railway last reported (PRO, HOBBY, FREE). */
+  railwayPlanSeen: string
+  /** Monthly Railway budget in the Costs currency (0 = none). */
+  railwayBudget: number
+  /** Email when a deployment fails or crashes (and when it's back). */
+  railwayAlertDeploys: boolean
+  /** Email at 50 / 80 / 100% of the budget and on a daily spike. */
+  railwayAlertBudget: boolean
+  /** Internal: which budget alerts already went out (JSON). */
+  railwayAlertState: string
+  /** Internal: Railway refused the token (owners were emailed once). */
+  railwayTokenBroken: boolean
+  /** Synergy Wholesale plugin: the reseller ID and API key (read only by the deployer's choice: Synergy keys can do everything). */
+  synergyResellerId: string
+  synergyApiKey: string
+  /** Synergy's prices already include GST (otherwise 10% is added). */
+  synergyPricesIncludeGst: boolean
+  /** Monthly budget for Synergy Wholesale in A$ incl. GST (0 = none). */
+  synergyBudget: number
+  /** Email when the balance won't cover what falls due within this many days. */
+  synergyBalanceDays: number
+  /** Alerts: domains expiring without auto-renew, low balance, SSL expiring, services suspended or full. */
+  synergyAlertDomains: boolean
+  synergyAlertBalance: boolean
+  synergyAlertSsl: boolean
+  synergyAlertStatus: boolean
+  /** Internal: which Synergy alerts already went out (JSON). */
+  synergyAlertState: string
+  /** Internal: Synergy refused the login (owners were emailed once). */
+  synergyKeyBroken: boolean
 }
 
 // Generic defaults for a new install. An install made before these became
@@ -178,9 +217,31 @@ const DEFAULTS: PlatformSettings = {
   provisionGhcrToken: '',
   provisionMaxServers: 5,
   provisionCheck: '',
+  railwayToken: '',
+  railwayWorkspaceId: '',
+  railwayWorkspaceName: '',
+  railwayProjects: '',
+  railwayPlan: '',
+  railwayPlanSeen: '',
+  railwayBudget: 0,
+  railwayAlertDeploys: true,
+  railwayAlertBudget: true,
+  railwayAlertState: '',
+  railwayTokenBroken: false,
+  synergyResellerId: '',
+  synergyApiKey: '',
+  synergyPricesIncludeGst: false,
+  synergyBudget: 0,
+  synergyBalanceDays: 30,
+  synergyAlertDomains: true,
+  synergyAlertBalance: true,
+  synergyAlertSsl: true,
+  synergyAlertStatus: true,
+  synergyAlertState: '',
+  synergyKeyBroken: false,
 }
 export const SETTINGS_DEFAULTS: Readonly<PlatformSettings> = DEFAULTS
-const SECRET_KEYS = new Set<keyof PlatformSettings>(['smtpPass', 'backupSecretAccessKey', 'backupKey', 'githubPrivateKey', 'githubWebhookSecret', 'githubPendingApp', 'costSecretAccessKey', 'provisionSecretAccessKey', 'provisionGhcrToken'])
+const SECRET_KEYS = new Set<keyof PlatformSettings>(['smtpPass', 'backupSecretAccessKey', 'backupKey', 'githubPrivateKey', 'githubWebhookSecret', 'githubPendingApp', 'costSecretAccessKey', 'provisionSecretAccessKey', 'provisionGhcrToken', 'railwayToken', 'synergyApiKey'])
 
 export function getSettings(): PlatformSettings {
   const rows = db().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[]
@@ -193,7 +254,7 @@ export function getSettings(): PlatformSettings {
       try { value = decrypt(value) } catch { value = '' }
     }
     const def = DEFAULTS[key]
-    out[key] = typeof def === 'number' ? (key.startsWith('backup') || key.startsWith('cost') ? (value !== '' && Number.isFinite(Number(value)) ? Number(value) : def) : Number(value) || def) : typeof def === 'boolean' ? value === 'true' : value
+    out[key] = typeof def === 'number' ? (key.startsWith('backup') || key.startsWith('cost') || key.startsWith('railway') || key.startsWith('synergy') ? (value !== '' && Number.isFinite(Number(value)) ? Number(value) : def) : Number(value) || def) : typeof def === 'boolean' ? value === 'true' : value
   }
   return out as PlatformSettings
 }

@@ -16,6 +16,15 @@
 #   clubctl logs    NAME [LINES]
 #   clubctl logs-follow NAME [LINES]    the last LINES, then new lines as they come (stops after 30 minutes)
 #   clubctl https   NAME                say which addresses have a certificate, make Caddy retry the rest now
+#   clubctl features                    what this clubctl can do (one word per line), for the deployer to check
+#
+# Moving a project to another server (the deployer copies each service with the
+# backup commands below, then switches):
+#   clubctl retire  NAME                the service moved away: stop it, stop answering its addresses, keep its data
+#   clubctl jobs-resume NAME            Avrosphere: let background jobs run again after a move
+#   clubctl forwards                    lines on stdin, the server's whole list of addresses it answers for
+#                                       services that moved away: "redirect HOST TARGET-HOST" (308, same path)
+#                                       or "proxy HOST SERVER-IP" (passed on over HTTPS, certificate requests too)
 #
 # Apps (a container built from a GitHub repo, kind "app"; no database, no files):
 #   clubctl app-create NAME IMAGE DOMAINS  settings on stdin, starts it, routes it
@@ -61,7 +70,8 @@
 #   clubctl files-index NAME            "path<TAB>size<TAB>sha256" for every uploaded file
 #   clubctl files-pack  NAME            paths on stdin → file frames on stdout
 #   clubctl restore-stage NAME          a backup as frames on stdin → staged next to the club
-#   clubctl restore-apply NAME IMAGE [copy]   swap the staged backup in, start, undo on failure
+#   clubctl restore-apply NAME IMAGE [copy|move]   swap the staged backup in, start, undo on failure
+#                                       (copy/move: Avrosphere background jobs stay paused)
 #   clubctl restore-abort NAME          throw away a staged backup
 #   clubctl image-save IMAGE            docker save | gzip to stdout
 #   clubctl image-load                  gzip'd docker save on stdin
@@ -493,8 +503,113 @@ write_domains() { # write_domains NAME "a.example,b.example"
   printf '%s\n' "${ds[@]}" > "$dir/domains"
 }
 
+# ── Addresses of services that moved away ─────────────────────────────────────
+FORWARDS="$ROOT/base/forwards.list"
+render_forwards() { # sites/_forwards.caddy from forwards.list, without the addresses a service here serves
+  local out="$ROOT/base/sites/_forwards.caddy" served kind host target
+  if [[ ! -s "$FORWARDS" ]]; then rm -f "$out"; [[ -n "$(ls -A "$ROOT/base/sites")" ]] || echo "# placeholder" > "$ROOT/base/sites/_empty.caddy"; return 0; fi
+  served="$(cat "$ROOT"/clubs/*/domains 2>/dev/null | sort -u || true)"
+  : > "$out.new"
+  while read -r kind host target; do
+    [[ -n "$kind" ]] || continue
+    grep -qxF "$host" <<< "$served" && continue
+    if [[ "$kind" == redirect ]]; then
+      printf '%s {\n\tredir https://%s{uri} 308\n}\n' "$host" "$target" >> "$out.new"
+    else
+      # The new server answers the certificate company's check for the domain,
+      # and gets every other request over HTTPS (its own certificate, checked).
+      cat >> "$out.new" <<SITE
+http://$host {
+	handle /.well-known/acme-challenge/* {
+		reverse_proxy http://$target
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+}
+$host {
+	handle /.well-known/acme-challenge/* {
+		reverse_proxy http://$target
+	}
+	handle {
+		reverse_proxy https://$target {
+			header_up Host {host}
+			transport http {
+				tls
+				tls_server_name $host
+			}
+		}
+	}
+}
+SITE
+    fi
+  done < "$FORWARDS"
+  if [[ -s "$out.new" ]]; then mv "$out.new" "$out"; rm -f "$ROOT/base/sites/_empty.caddy"; else rm -f "$out.new" "$out"; fi
+  [[ -n "$(ls -A "$ROOT/base/sites")" ]] || echo "# placeholder" > "$ROOT/base/sites/_empty.caddy"
+}
+
+cmd_forwards() {
+  mkdir -p "$LOCKDIR"
+  exec 8>"$LOCKDIR/_forwards.lock"
+  flock -w 30 8 || die "another change to the forwarded addresses is under way"
+  local line kind host target extra n=0
+  : > "$FORWARDS.new"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ -n "$line" ]] || continue
+    kind=""; host=""; target=""; extra=""
+    read -r kind host target extra <<< "$line"
+    [[ -z "$extra" ]] || die "bad forward line: ${line:0:80}"
+    valid_domain "$host" || die "bad address: $host"
+    case "$kind" in
+      redirect) valid_domain "$target" || die "bad redirect target: $target" ;;
+      proxy) [[ "$target" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "bad server IP: $target" ;;
+      *) die "bad forward kind: $kind" ;;
+    esac
+    echo "$kind $host $target" >> "$FORWARDS.new"
+    n=$((n+1))
+  done
+  (( n <= 1000 )) || die "too many forwarded addresses"
+  if [[ -f "$FORWARDS" ]]; then cp "$FORWARDS" "$FORWARDS.bak"; else : > "$FORWARDS.bak"; fi
+  mv "$FORWARDS.new" "$FORWARDS"
+  render_forwards
+  local out
+  ensure_caddy_nets
+  if ! out="$(docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile 2>&1)"; then
+    echo "$out" >&2
+    mv "$FORWARDS.bak" "$FORWARDS"; render_forwards
+    docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+    die "Caddy refused the forwarded addresses; the previous list stays"
+  fi
+  rm -f "$FORWARDS.bak"
+  log "$n address(es) passed on for services that moved away"
+}
+
+cmd_retire() { # the service now runs on another server: stop it here, keep its data until it is cleaned up
+  local name="$1"; need_club "$name"; with_lock "$name"
+  local dir; dir="$(club_dir "$name")"
+  compose "$name" "$(cat "$dir/.image")" stop >/dev/null 2>&1 || true
+  echo moved > "$dir/.state"
+  [[ -s "$dir/domains" ]] && cp "$dir/domains" "$dir/domains.moved"
+  : > "$dir/domains"
+  rm -f "$ROOT/base/sites/$name.caddy"
+  caddy_reload
+  log "Stopped $name here: it runs on another server now (its data stays here until it is cleaned up)"
+}
+
+cmd_jobs_resume() {
+  local name="$1"; need_club "$name"
+  is_core "$name" && { log "Nothing to do: $name has no background jobs of its own"; return 0; }
+  need_kind avrosphere
+  avrosphere_resume_moved_jobs "$(db_name "$name")"
+  log "Background jobs of $name run again"
+}
+
+cmd_features() { printf '%s\n' forwards retire jobs-resume restore-move; }
+
 caddy_reload() {
   local out
+  render_forwards
   ensure_caddy_nets
   out="$(docker exec "$CADDY" caddy reload --config /etc/caddy/Caddyfile 2>&1)" || { echo "$out" >&2; die "Caddy refused the new routing"; }
 }
@@ -864,7 +979,7 @@ cmd_restore_apply() {
   local name="$1" image="$2" mode="${3:-}"; need_club "$name"; need_data "$name"; valid_image "$image" || die "bad image: $image"
   if is_pg "$name"; then pg_restore_apply "$name"; return; fi
   if is_s3 "$name"; then s3_restore_apply "$name" "$image"; return; fi
-  [[ -z "$mode" || "$mode" == copy ]] || die "bad mode: $mode"
+  [[ -z "$mode" || "$mode" == copy || "$mode" == move ]] || die "bad mode: $mode"
   with_lock "$name"
   local dir stage db state previous stamp; dir="$(club_dir "$name")"; stage="$dir/.restore"; db="$(db_name "$name")"
   [[ -f "$stage/.ready" ]] || die "nothing is staged for $name"
@@ -883,6 +998,9 @@ cmd_restore_apply() {
   if [[ "$mode" == copy ]]; then
     need_kind avrosphere
     avrosphere_pause_jobs "$db"
+  elif [[ "$mode" == move ]]; then
+    need_kind avrosphere
+    avrosphere_pause_jobs_for_move "$db"
   fi
   rm -rf "$dir/.old-data"
   mv "$dir/data" "$dir/.old-data"
@@ -1530,6 +1648,10 @@ case "${1:-}" in
   app-create) [[ $# -eq 4 ]] || die "usage: clubctl app-create NAME IMAGE DOMAINS"; cmd_app_create "$2" "$3" "$4" ;;
   app-deploy) [[ $# -eq 3 ]] || die "usage: clubctl app-deploy NAME IMAGE"; cmd_app_deploy "$2" "$3" ;;
   https)     [[ $# -eq 2 ]] || die "usage: clubctl https NAME"; cmd_https "$2" ;;
+  features)  cmd_features ;;
+  forwards)  [[ $# -eq 1 ]] || die "usage: clubctl forwards (lines on stdin)"; cmd_forwards ;;
+  retire)    [[ $# -eq 2 ]] || die "usage: clubctl retire NAME"; cmd_retire "$2" ;;
+  jobs-resume) [[ $# -eq 2 ]] || die "usage: clubctl jobs-resume NAME"; cmd_jobs_resume "$2" ;;
   project-set) [[ $# -eq 3 ]] || die "usage: clubctl project-set NAME PROJECT"; cmd_project_set "$2" "$3" ;;
   db-create) [[ $# -eq 3 ]] || die "usage: clubctl db-create NAME IMAGE"; cmd_db_create "$2" "$3" ;;
   db-stats)  [[ $# -eq 2 ]] || die "usage: clubctl db-stats NAME"; cmd_db_stats "$2" ;;

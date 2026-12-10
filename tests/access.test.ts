@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  type Access, accessChip, accessSummary, canOperateSite, canSeeSite, canUsePage, homePage, lastOwnerError, maskSecrets, pagesFor, secretValues, visibleTo,
+  type Access, accessChip, accessSummary, canOperateSite, canSeeSite, canUsePage, homePage, isPhoneAgent, lastOwnerError, startPage, maskSecrets, pagesFor, secretValues, visibleTo,
 } from '@/lib/access'
 import { acceptInvite, checkPassword, createAdmin, findInvite, getAdmin, inviteAdmin, ownerCount, ownerEmails, renewInvite, setAccess, setSuspended } from '@/lib/auth'
 import { audit, auditView, listAudit } from '@/lib/audit'
@@ -42,6 +42,14 @@ describe('access rules', () => {
     // Signing in and /admin land on Projects, for every role.
     expect(homePage(viewer)).toBe('/admin/projects')
     expect(homePage(owner)).toBe('/admin/projects')
+    // Phones open on Home; computers and tablets on Projects.
+    expect(startPage(viewer, true)).toBe('/admin/home')
+    expect(startPage(owner, false)).toBe('/admin/projects')
+    expect(isPhoneAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148')).toBe(true)
+    expect(isPhoneAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131.0 Mobile Safari/537.36')).toBe(true)
+    expect(isPhoneAgent('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1')).toBe(false)
+    expect(isPhoneAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0 Safari/537.36')).toBe(false)
+    expect(isPhoneAgent(null, '?1')).toBe(true)
     for (const page of ['/admin/costs', '/admin/servers', '/admin/settings', '/admin/people', '/admin/backups', '/admin/assistant']) {
       expect(canUsePage(operator, page)).toBe(false)
       expect(canUsePage(owner, page)).toBe(true)
@@ -193,7 +201,8 @@ describe('every server action checks access', () => {
         if (PUBLIC.has(name)) return
         const body = part.slice(0, 600)
         if (ANY_ADMIN.has(name)) expect(body).toMatch(/requireAdmin\(\)/)
-        else expect(body).toMatch(/requireOwner\(\)|siteFor\(|requireSite\(|projectFor\(|requireProject\(/)
+        // railwayServiceFor = signed in and allowed to see that Railway project (plugins/railway/viewer.ts).
+        else expect(body).toMatch(/requireOwner\(\)|siteFor\(|requireSite\(|projectFor\(|requireProject\(|railwayServiceFor\(/)
       })
     }
   }

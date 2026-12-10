@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { canBuildInProject, canOperateSite, canSeeSite, isOwner, roleLabel } from '@/lib/access'
 import { listAdmins } from '@/lib/auth'
 import { getServer } from '@/lib/clubs'
-import { clubDomains } from '@/lib/clubEnv'
+import { serverDomain } from '@/lib/addresses'
 import { requireProject } from '@/lib/guards'
 import { PG_DEFAULT_VERSION, PG_MEMORY_MAX, PG_MEMORY_MIN, PG_VERSIONS, S3_MEMORY_MAX, S3_MEMORY_MIN, pgVersionOf } from '@/lib/projects'
 import { kindLabel, appsUsing, servicesOf } from '@/lib/services'
@@ -12,11 +12,14 @@ import { S3_DEFAULT_MEMORY_MB, S3_DEFAULT_QUOTA_MB } from '@/lib/storage/service
 import { projectCosts } from '@/plugins/server'
 import { getSettings } from '@/lib/settings'
 import { ActionForm } from '@/components/ActionForm'
+import { AutoRefresh } from '@/components/AutoRefresh'
+import { hasPendingOperation } from '@/lib/ops'
 import { Icon } from '@/components/Icon'
 import { MoreMenu, Popup, Toolbar } from '@/components/Popup'
 import { NewServicePicker } from '@/components/NewServicePicker'
 import { fmtTime } from '@/components/ui'
 import { ProjectCanvas } from '@/components/ProjectCanvas'
+import { MoveProjectMenu, ProjectMoveCard } from '@/components/ProjectMove'
 import { projectHealth, type CanvasNode } from '@/lib/projectCanvas'
 import { toNode } from '@/lib/projectNodes'
 import { hiddenByPlugin, newServiceLinks } from '@/plugins'
@@ -47,10 +50,14 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   const shownIds = new Set(services.map((c) => c.id))
   const nodes: CanvasNode[] = services.map((c) => toNode(c, settings.baseDomain, all, shownIds, canOperateSite(admin, c.id)))
   const health = projectHealth(nodes.map((n) => n.tone))
+  // Something is being created or removed: keep the canvas fresh so a removed
+  // service drops off (Remove brings you here) and a new one turns green.
+  const changing = all.some((c) => c.status === 'creating' || c.status === 'removing' || hasPendingOperation(c.id))
   const people = owner ? listAdmins().filter((a) => a.role !== 'owner' && !a.suspended && (a.allSites || (a.projectIds ?? []).includes(project.id) || all.some((c) => a.siteIds.includes(c.id)))) : []
 
   return (
     <>
+      {changing && <AutoRefresh seconds={5} />}
       <div className="page-head">
         <div>
           <p className="small" style={{ marginBottom: 4 }}><Link href="/admin/projects">← Projects</Link></p>
@@ -78,7 +85,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
                     <fieldset className="field" style={{ border: 0, padding: 0, margin: '0 0 14px' }}>
                       <legend style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Web address</legend>
                       <label className="module" style={{ marginBottom: 6 }}><input type="radio" name="web" value="off" defaultChecked /><span><strong>Only inside this project</strong><span className="muted small">Apps upload and serve files themselves.</span></span></label>
-                      <label className="module"><input type="radio" name="web" value="on" /><span><strong>Also on the web, at <span className="mono">{s3Name}.{settings.baseDomain || 'your domain'}</span></strong><span className="muted small">For download links browsers open directly (signed links, or a bucket anyone can read).</span></span></label>
+                      <label className="module"><input type="radio" name="web" value="on" /><span><strong>Also on the web, at <span className="mono">{s3Name}.{serverDomain(getServer(project.serverId)) || 'your domain'}</span></strong><span className="muted small">For download links browsers open directly (signed links, or a bucket anyone can read).</span></span></label>
                     </fieldset>
                     <label className="small" style={{ fontWeight: 400, marginBottom: 14 }}><input type="checkbox" name="publicBucket" /> Anyone with a link can read files in the first bucket (for public images)</label>
                     <details className="svc-size">
@@ -123,6 +130,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
                   <p className="help">The short name <span className="mono">{project.name}</span> names its network on the server, so it stays.</p>
                 </ActionForm>
               </Popup>
+              {all.length > 0 && <MoveProjectMenu project={project} />}
               <hr />
               <Popup menu danger label="Remove project…" title="Remove this project" icon="trash">
                 {all.length ? (
@@ -146,6 +154,8 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
         <span>Network <span className="mono">proj-{project.name}</span></span>
         {cost ? <span title="Estimate a month, from what the servers cost"><b>{cost}</b>/mo estimate</span> : <span><b>{all.reduce((n, c) => n + c.memoryMb, 0).toLocaleString('en')} MB</b> memory</span>}
       </div>
+
+      <ProjectMoveCard project={project} owner={owner} />
 
       {services.length === 0 ? (
         <div className="card"><p className="muted" style={{ margin: 0 }}>No services yet.{build ? ' Add one with “New service”.' : ''}</p></div>
@@ -175,13 +185,14 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
         <div className="card">
           <h2>Who else can see it</h2>
           {people.length === 0 ? <p className="muted" style={{ margin: 0 }}>Only owners. Give someone the whole project, or some of its services, under <Link href="/admin/people">People</Link>.</p> : (
-            <div className="table-wrap"><table>
+            <div className="table-wrap"><table className="pc">
               <thead><tr><th>Person</th><th>Role</th><th>Reaches</th></tr></thead>
               <tbody>{people.map((p) => (
                 <tr key={p.id}>
-                  <td>{p.name || p.email}<div className="muted small">{p.email}</div></td>
-                  <td>{roleLabel(p.role)}</td>
-                  <td className="small">{p.allSites ? 'Everything' : (p.projectIds ?? []).includes(project.id) ? `The whole project${p.role === 'operator' ? ', and can add services' : ''}` : all.filter((c) => p.siteIds.includes(c.id)).map((c) => c.displayName).join(', ')}</td>
+                  <td className="pc-title">{p.name || p.email}<div className="muted small">{p.email}</div></td>
+                  <td className="pc-end">{roleLabel(p.role)}</td>
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="small" data-label="Reaches">{p.allSites ? 'Everything' : (p.projectIds ?? []).includes(project.id) ? `The whole project${p.role === 'operator' ? ', and can add services' : ''}` : all.filter((c) => p.siteIds.includes(c.id)).map((c) => c.displayName).join(', ')}</td>
                 </tr>
               ))}</tbody>
             </table></div>

@@ -3,8 +3,10 @@ import { notFound } from 'next/navigation'
 import { getClub } from '@/lib/clubs'
 import { requireAdmin } from '@/lib/auth'
 import { canSeeSite, isOwner } from '@/lib/access'
+import { watchedVisible } from '@/plugins/server'
+import { getPlugin } from '@/plugins'
 import { randomToken } from '@/lib/crypto'
-import { isBehind, isChecked, latestVersion, listStatsDays, getWatched, listChecks, uptime } from '@/lib/monitor'
+import { isBehind, isChecked, latestVersion, listStatsDays, getWatched, listChecks, listWatched, uptime } from '@/lib/monitor'
 import { ActionForm } from '@/components/ActionForm'
 import { AutoRefresh } from '@/components/AutoRefresh'
 import { SubmitButton } from '@/components/SubmitButton'
@@ -21,16 +23,21 @@ export const dynamic = 'force-dynamic'
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const admin = await requireAdmin()
   const site = getWatched(Number((await params).id))
-  return { title: site && (isOwner(admin) || canSeeSite(admin, site.clubId)) ? site.name : 'Monitoring' }
+  return { title: site && (isOwner(admin) || canSeeSite(admin, site.clubId) || watchedVisible(admin, site)) ? site.name : 'Monitoring' }
 }
 
 export default async function WatchedSitePage({ params }: { params: Promise<{ id: string }> }) {
   const admin = await requireAdmin()
   const site = getWatched(Number((await params).id))
-  if (!site || !(isOwner(admin) || canSeeSite(admin, site.clubId))) notFound()
+  if (!site || !(isOwner(admin) || canSeeSite(admin, site.clubId) || watchedVisible(admin, site))) notFound()
+  // Rows a plugin keeps (Railway services): it sets the name and address.
+  const keeper = site.managedBy ? getPlugin(site.managedBy)?.name ?? site.managedBy : null
   const owner = isOwner(admin)
   const club = site.clubId !== null ? getClub(site.clubId) : null
   const on = isChecked(site)
+  // A key for user numbers: sites hosted elsewhere and GitHub apps (Avrosphere sites get theirs from the deployer).
+  const keyable = !club || (club.kind === 'app' && !site.customDomain)
+  const mainRow = site.customDomain ? listWatched().find((w) => w.clubId === site.clubId && !w.customDomain) : undefined
   const latest = await latestVersion()
   const suggestedKey = randomToken(24)
   const day = uptime(site.id, 24)
@@ -50,26 +57,28 @@ export default async function WatchedSitePage({ params }: { params: Promise<{ id
           <p className="muted small" style={{ margin: 0 }}><Link href="/admin/monitor">Monitoring</Link> /</p>
           <h1>{site.name} <StatusBadge site={site} checked={on} /></h1>
           {mine.length > 0 && <div className="lbl-also" style={{ marginTop: 6 }}>{mine.map((l) => <Link key={l.id} href={`/admin/monitor?show=${l.id}`} className={`lbl lbl-${l.color}`}>{l.name}</Link>)}</div>}
-          <p className="muted"><a href={site.url} target="_blank" rel="noreferrer">{site.url}</a> · {club ? <>run by this deployer (<Link href={`/admin/clubs/${club.id}`}>open the site&apos;s page</Link>)</> : 'hosted elsewhere'}</p>
+          <p className="muted"><a href={site.url} target="_blank" rel="noreferrer">{site.url}</a> · {keeper ? `kept by the ${keeper} plugin` : club ? <>{site.customDomain ? 'custom domain of a site ' : ''}run by this deployer (<Link href={`/admin/clubs/${club.id}`}>open the site&apos;s page</Link>)</> : 'hosted elsewhere'}</p>
         </div>
         <Toolbar>
           <form action={checkNowAction}><input type="hidden" name="id" value={site.id} /><SubmitButton busy="Checking…"><Icon name="refresh" size={16} /><span className="tb-label">Check now</span></SubmitButton></form>
           {owner && <Popup label="Settings" title="Watch settings" icon="sliders">
         <ActionForm action={saveWatchedAction} submit="Save">
           <input type="hidden" name="id" value={site.id} />
-          {club ? <p className="muted">The name and address follow the site, so they can&apos;t be changed here.</p> : (
+          {keeper ? <p className="muted">The {keeper} plugin keeps this row: the name and address follow the service there, and it leaves Monitoring when you stop following its project.</p> : club ? <p className="muted">The name and address follow the site, so they can&apos;t be changed here.</p> : (
             <div className="grid cols-2">
               <div className="field"><label htmlFor="name">Name</label><input id="name" name="name" type="text" maxLength={80} defaultValue={site.name} required /></div>
               <div className="field"><label htmlFor="url">Web address</label><input id="url" name="url" type="text" defaultValue={site.url} required /></div>
             </div>
           )}
-          {!club && (
+          {keyable && (
             <div className="field">
               <label htmlFor="statsKey">Key for user numbers</label>
               <input id="statsKey" name="statsKey" type="password" autoComplete="new-password" className="mono" placeholder={site.hasStatsKey ? 'Saved. Type to replace' : ''} />
               <div className="help">
-                Optional. On the site, add the setting <code>STATS_API_KEY</code> with a long random value (for example <code>{suggestedKey}</code>), restart it, then paste the same value here.
-                The site then tells the deployer how many members and staff it has: counts only, never names. The site has to support it (Avrosphere does, from 1.3).
+                {club ? <>Optional. In the app&apos;s settings, add the environment variable <code>STATS_API_KEY</code> with a long random value (for example <code>{suggestedKey}</code>), then paste the same value here.
+                The app has to answer <code>GET /api/health/stats</code>: check <code>Authorization: Bearer &lt;key&gt;</code> (401 when wrong) and reply with whole numbers, <code>{'{ "members", "staff", "membersActive", "membersNew" }'}</code>. Counts only, never names.</>
+                : <>Optional. On the site, add the setting <code>STATS_API_KEY</code> with a long random value (for example <code>{suggestedKey}</code>), restart it, then paste the same value here.
+                The site then tells the deployer how many members and staff it has: counts only, never names. The site has to support it (Avrosphere does, from 1.3).</>}
                 {site.hasStatsKey && <> <label style={{ fontWeight: 400 }}><input type="checkbox" name="clearStatsKey" /> Remove the saved key</label></>}
               </div>
             </div>
@@ -77,7 +86,7 @@ export default async function WatchedSitePage({ params }: { params: Promise<{ id
           <LabelPicker all={labels.map((l) => ({ id: l.id, name: l.name, color: l.color, sites: l.sites }))} initial={mine.map((l) => l.name)} />
           <label className="small" style={{ fontWeight: 400 }}><input type="checkbox" name="paused" defaultChecked={site.paused} /> Pause checks and alerts for this site</label>
         </ActionForm>
-        {!club && <form action={removeWatchedAction} className="danger-zone"><input type="hidden" name="id" value={site.id} /><SubmitButton className="danger">Stop watching this site</SubmitButton></form>}
+        {!club && !keeper && <form action={removeWatchedAction} className="danger-zone"><input type="hidden" name="id" value={site.id} /><SubmitButton className="danger">Stop watching this site</SubmitButton></form>}
           </Popup>}
         </Toolbar>
       </div>
@@ -96,7 +105,9 @@ export default async function WatchedSitePage({ params }: { params: Promise<{ id
       <div className="card">
         <h2>Users</h2>
         {site.members === null ? (
-          <p className="muted" style={{ margin: 0 }}>{site.statsError || (club
+          <p className="muted" style={{ margin: 0 }}>{site.customDomain
+            ? <>This is a custom domain, so its users are counted on {mainRow ? <Link href={`/admin/monitor/${mainRow.id}`}>{mainRow.name}</Link> : 'the site\'s main address'}.</>
+            : site.statsError || (club && !keyable
             ? 'No numbers yet. They are read once an hour from sites on a version that reports them.'
             : site.hasStatsKey ? 'No numbers yet. They are read once an hour.' : 'To see how many users this site has, add a key under Settings below.')}</p>
         ) : (
@@ -112,16 +123,17 @@ export default async function WatchedSitePage({ params }: { params: Promise<{ id
             {days.length > 1 && (
               <details>
                 <summary>Day by day</summary>
-                <div className="table-wrap" style={{ marginTop: 10 }}><table>
+                <div className="table-wrap" style={{ marginTop: 10 }}><table className="pc pc-quiet">
                   <thead><tr><th>Day</th><th>Members</th><th>Change</th><th>Staff</th><th>Signed in, 30 days</th></tr></thead>
                   <tbody>{days.map((d, i) => {
                     const prev = days[i + 1]
                     const change = prev ? d.members - prev.members : null
                     return (
                       <tr key={d.day}>
-                        <td>{d.day}</td><td>{num(d.members)}</td>
-                        <td>{change === null || change === 0 ? <span className="muted">–</span> : <span className={`badge ${change > 0 ? 'ok' : 'warn'}`}>{change > 0 ? `+${change}` : change}</span>}</td>
-                        <td>{num(d.staff)}</td><td>{num(d.membersActive)}</td>
+                        <td className="pc-title">{d.day}</td><td className="pc-end">{num(d.members)}<span className="pc-only muted small"> members</span></td>
+                        <td className="pc-break" aria-hidden="true" />
+                        <td data-label="Change">{change === null || change === 0 ? <span className="muted">–</span> : <span className={`badge ${change > 0 ? 'ok' : 'warn'}`}>{change > 0 ? `+${change}` : change}</span>}</td>
+                        <td data-label="Staff">{num(d.staff)}</td><td data-label="Signed in, 30 days">{num(d.membersActive)}</td>
                       </tr>
                     )
                   })}</tbody>
@@ -140,14 +152,15 @@ export default async function WatchedSitePage({ params }: { params: Promise<{ id
               {strip.map((c) => <span key={c.id} className={c.ok ? '' : 'bad'} style={{ height: c.ok ? `${Math.max(18, Math.round(((c.ms ?? 0) / maxMs) * 100))}%` : '100%' }} title={`${fmtTime(c.at)}: ${c.ok ? `${c.ms} ms` : c.error}`} />)}
             </div>
             <p className="muted small">Each bar is one check, oldest on the left. Taller means slower; red means it failed. Checks are kept for 14 days.</p>
-            <div className="table-wrap"><table>
+            <div className="table-wrap"><table className="pc pc-tl">
               <thead><tr><th>When</th><th>Result</th><th>Speed</th><th>Version</th></tr></thead>
               <tbody>{checks.slice(0, 25).map((c) => (
                 <tr key={c.id}>
-                  <td>{fmtTime(c.at)} <span className="muted small">({ago(c.at)})</span></td>
-                  <td className="wrap">{c.ok ? <span className="badge ok">Answered</span> : <><span className="badge bad">Failed</span> <span className="small">{c.error}</span></>}</td>
-                  <td>{c.ms !== null ? `${c.ms} ms` : <span className="muted">–</span>}</td>
-                  <td>{c.version || <span className="muted">–</span>}</td>
+                  <td className="pc-sub">{fmtTime(c.at)} <span className="muted small">({ago(c.at)})</span></td>
+                  <td className="wrap pc-title">{c.ok ? <span className="badge ok">Answered</span> : <><span className="badge bad">Failed</span> <span className="small">{c.error}</span></>}</td>
+                  <td className="pc-end">{c.ms !== null ? `${c.ms} ms` : <span className="muted">–</span>}</td>
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="pc-sub" data-label="Version">{c.version || <span className="muted">–</span>}</td>
                 </tr>
               ))}</tbody>
             </table></div>

@@ -44,16 +44,17 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       {accessTab ? (
         <div className="card">
           {entries.length === 0 ? <p className="muted" style={{ margin: 0 }}>Nothing yet.</p> : (
-            <div className="table-wrap"><table>
+            <div className="table-wrap"><table className="pc">
               <thead><tr><th>When</th><th>Who</th><th>What</th><th>Site</th><th>Details</th><th>IP</th></tr></thead>
               <tbody>{entries.map((e) => (
                 <tr key={e.id}>
-                  <td className="muted">{fmtTime(e.at)}</td>
-                  <td>{e.actorEmail || <span className="muted">unknown</span>}</td>
-                  <td>{e.action === 'sign-in-failed' || e.action === 'code-failed' ? <span className="badge warn">{AUDIT_LABELS[e.action]}</span> : AUDIT_LABELS[e.action] ?? e.action}</td>
-                  <td>{e.clubId && getClub(e.clubId) ? <Link href={`/admin/clubs/${e.clubId}`}>{e.clubName}</Link> : <span className="muted">{e.clubName || '–'}</span>}</td>
-                  <td className="muted small wrap">{e.detail}</td>
-                  <td className="muted small mono">{e.ip}</td>
+                  <td className="muted" data-label="When">{fmtTime(e.at)}</td>
+                  <td data-label="Who">{e.actorEmail || <span className="muted">unknown</span>}</td>
+                  <td className="pc-title">{e.action === 'sign-in-failed' || e.action === 'code-failed' ? <span className="badge warn">{AUDIT_LABELS[e.action]}</span> : AUDIT_LABELS[e.action] ?? e.action}</td>
+                  <td className="pc-end">{e.clubId && getClub(e.clubId) ? <Link href={`/admin/clubs/${e.clubId}`}>{e.clubName}</Link> : <span className="muted">{e.clubName || '–'}</span>}</td>
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="muted small wrap" data-label="Details">{e.detail}</td>
+                  <td className="muted small mono" data-label="IP">{e.ip}</td>
                 </tr>
               ))}</tbody>
             </table></div>
@@ -62,14 +63,15 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       ) : (
         <div className="card">
           {ops.length === 0 ? <p className="muted" style={{ margin: 0 }}>Nothing yet.</p> : (
-            <div className="table-wrap"><table>
+            <div className="table-wrap"><table className="pc">
               <thead><tr><th>Site</th><th>What</th><th>Result</th><th>Started</th><th>Finished</th><th>By</th><th></th></tr></thead>
               <tbody>{ops.map((o) => (
                 <tr key={o.id}>
-                  <td>{o.clubId ? <Link href={`/admin/clubs/${o.clubId}`}>{o.clubName}</Link> : <span className="muted">{o.clubName} (removed)</span>}</td>
-                  <td>{OP_LABELS[o.kind]}</td><td><OpBadge status={o.status} /></td>
-                  <td className="muted">{fmtTime(o.startedAt ?? o.createdAt)}</td><td className="muted">{fmtTime(o.finishedAt)}</td><td className="muted">{o.createdBy}</td>
-                  <td><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
+                  <td className="pc-title">{o.clubId ? <Link href={`/admin/clubs/${o.clubId}`}>{o.clubName}</Link> : <span className="muted">{o.clubName} (removed)</span>}</td>
+                  <td data-label="What">{OP_LABELS[o.kind]}</td><td className="pc-end"><OpBadge status={o.status} /></td>
+                  <td className="pc-break" aria-hidden="true" />
+                  <td className="muted" data-label="Started">{fmtTime(o.startedAt ?? o.createdAt)}</td><td className="muted" data-label="Finished">{fmtTime(o.finishedAt)}</td><td className="muted" data-label="By">{o.createdBy}</td>
+                  <td data-label=""><Link href={`/admin/activity?op=${o.id}`}>Output</Link></td>
                 </tr>
               ))}</tbody>
             </table></div>

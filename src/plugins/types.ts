@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 import type { IconName } from '@/components/Icon'
 import type { Runner, ServerRow } from '@/lib/engine'
 import type { Club } from '@/lib/clubs'
+import type { Access } from '@/lib/access'
+import type { WatchedSite } from '@/lib/monitor'
 
 /** A plugin's folder name under src/plugins, e.g. 'aws'. */
 export type PluginId = string
@@ -57,6 +59,21 @@ export type PluginHooks = {
   latestVersion?: () => Promise<string>
   /** Service kinds this plugin adds, by kind name. */
   serviceKinds?: Record<string, ServiceKindHooks>
+  /** Whether a person may see a Monitoring row this plugin keeps (owners always can). */
+  watchedVisible?: (p: Access, site: WatchedSite) => boolean
+  /** This month's hosting money from this plugin, for the Costs page's "All hosting" total; null while it has none. */
+  hostingCost?: () => HostingCost | null
+}
+
+/** One provider's money on the Costs page, in the Costs currency. */
+export type HostingCost = {
+  name: string
+  /** Spent so far this month (or billing period). */
+  soFar: number
+  /** What the month (or period) will come to. */
+  projected: number
+  /** Currency code (from plugins/aws/money.ts); totals only add up providers in the same one. */
+  currency: string
 }
 
 type Part<P = object> = (props: P) => ReactNode | Promise<ReactNode>
@@ -117,6 +134,10 @@ export type PluginParts = {
   serviceKinds?: Record<string, ServiceKindParts>
   /** Its settings page body (Settings › Plugins › <plugin>). */
   Settings?: Part
+  /** Monitoring: Notices above the numbers, Section below the tables (each checks who may see what). */
+  monitor?: { Notices?: Part<{ access: Access }>; Section?: Part<{ access: Access }> }
+  /** The Costs page: its own section (owners only, like the page). */
+  costs?: { Section: Part }
   /** The public front page (`/`), when the plugin has publicPage. */
   PublicPage?: { Page: Part; metadata?: import('next').Metadata }
 }

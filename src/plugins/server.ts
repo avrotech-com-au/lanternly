@@ -4,7 +4,9 @@
 
 import { enabledPlugins, PLUGINS } from '.'
 import { INSTALLED_HOOKS } from './installed-hooks'
-import type { PluginHooks, ServiceKindHooks } from './types'
+import type { Access } from '@/lib/access'
+import type { WatchedSite } from '@/lib/monitor'
+import type { HostingCost, PluginHooks, ServiceKindHooks } from './types'
 
 const HOOKS: Record<string, PluginHooks> = INSTALLED_HOOKS
 const hooksOf = (id: string): PluginHooks => HOOKS[id] ?? {}
@@ -54,4 +56,21 @@ export async function latestAppVersion(): Promise<string> {
     try { const v = await h.latestVersion(); if (v) return v } catch { /* no version from this one */ }
   }
   return ''
+}
+
+/** Whether a person may see a Monitoring row a plugin keeps: its plugin decides, and only while it's on. */
+export function watchedVisible(p: Access, site: WatchedSite): boolean {
+  if (!site.managedBy) return false
+  const on = enabledPlugins()
+  if (!on.has(site.managedBy)) return false
+  return !!hooksOf(site.managedBy).watchedVisible?.(p, site)
+}
+
+/** Each plugin's hosting money this month (plugins that are on and have numbers). */
+export function hostingCosts(): HostingCost[] {
+  const out: HostingCost[] = []
+  for (const h of hooksOn()) {
+    try { const c = h.hostingCost?.(); if (c) out.push(c) } catch (err) { console.error('[costs] hosting cost:', (err as Error).message) }
+  }
+  return out
 }

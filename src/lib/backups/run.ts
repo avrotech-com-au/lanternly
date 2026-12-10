@@ -313,9 +313,11 @@ async function* verified(stream: Readable, size: number, sha: string, what: stri
 /**
  * Puts a backup onto a site: its database, uploaded files, keys and version.
  * The site's own deployer settings (addresses, modules) stay as they are.
- * Unless `copy`, a safety backup of the site as it is now is taken first.
+ * Unless `copy` or `move`, a safety backup of the site as it is now is taken first.
+ * `move`: the target is the copy on the server a project is moving to (lib/moves.ts):
+ * Avrosphere jobs stay paused until the switch, and the version list is left alone.
  */
-export async function runRestore(target: Club, backup: Backup, opts: { copy?: boolean; by: string }, out: Out) {
+export async function runRestore(target: Club, backup: Backup, opts: { copy?: boolean; move?: boolean; by: string }, out: Out) {
   const store = backupStore()
   if (!store) throw new Error('Backups to a bucket are not set up (Settings > Backups).')
   if (backup.status !== 'ready') throw new Error('That backup is not ready.')
@@ -324,7 +326,7 @@ export async function runRestore(target: Club, backup: Backup, opts: { copy?: bo
   const manifest = await readManifest(backup)
   say(`Restoring ${backup.clubName} backup ${backup.ref} (${manifest.image}) onto ${target.name}`)
 
-  if (!opts.copy) {
+  if (!opts.copy && !opts.move) {
     say('Taking a safety backup of the site as it is now')
     await runBackup(target, 'restore', opts.by, out, `Before restoring ${backup.ref}`)
   }
@@ -363,7 +365,7 @@ export async function runRestore(target: Club, backup: Backup, opts: { copy?: bo
     throw new Error(sourceError ? (sourceError as Error).message : 'The server could not stage the backup (see the output above).')
   }
 
-  const applyArgs = ['restore-apply', target.name, manifest.image, ...(opts.copy ? ['copy'] : [])]
+  const applyArgs = ['restore-apply', target.name, manifest.image, ...(opts.move ? ['move'] : opts.copy ? ['copy'] : [])]
   let applied = await runner()(server, applyArgs, undefined, out)
   if (applied.code === 3) {
     if (!manifest.imageSaved || !manifest.imageDigest) {
@@ -381,7 +383,7 @@ export async function runRestore(target: Club, backup: Backup, opts: { copy?: bo
   }
   if (applied.code !== 0) throw new Error('The restore did not finish; the site was put back as it was (see the output above).')
   updateClub(target.id, { image: manifest.image })
-  recordClubVersion(target.id, manifest.image, opts.by)
+  if (!opts.move) recordClubVersion(target.id, manifest.image, opts.by)
   say(`Restored. ${target.name} now runs ${manifest.image} with the data from ${backup.startedAt}`)
 }
 

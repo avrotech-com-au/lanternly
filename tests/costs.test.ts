@@ -121,6 +121,45 @@ describe('credits', () => {
     expect(c.none).toBe(true)
     expect(c.left).toBeNull()
   })
+  it('without credits = charges at the last week\'s pace, not AWS\'s forecast plus the credits again', () => {
+    // The real numbers of 2 Dec 2026: every charge covered by the free plan's credits, US$3.12 a day,
+    // US$49.91 of credits left, and AWS forecasting US$160.74 for the rest of the month as if no
+    // credits applied. The page used to add the credits on top of that: A$401.61 "without credits".
+    const at = new Date('2026-12-02T22:00:00Z')
+    const day = (start: string, usd: number) => ({ start, total: 0, groups: { Usage: usd, Credit: -usd } })
+    const daily = Array.from({ length: 31 }, (_, i) => day(new Date(Date.UTC(2026, 10, 2 + i)).toISOString().slice(0, 10), i === 30 ? 2.5 : 3.12))
+    const snap: Snapshot = {
+      fetchedAt: at.toISOString(), rate: 1.5094, rateSource: 'daily', rateDate: '2026-12-02', resources: [],
+      raw: {
+        monthly: [{ start: '2026-11-01', total: 43.38, groups: { 'Amazon Lightsail': 43.38 } }, { start: '2026-12-01', total: 6.51, groups: { 'Amazon Lightsail': 6.51 } }],
+        recordTypes: [day('2026-11-01', 43.38), day('2026-12-01', 6.51)],
+        daily, lightsail: [], forecastRest: 160.74, currency: 'USD', chargesOnly: true,
+      },
+      credits: { plan: { type: 'FREE', status: 'ACTIVE', remainingUsd: 49.91, expires: '2027-04-19' }, freeTier: [], errors: [] },
+    }
+    const sum = summarise(snap, at)
+    expect(sum.monthToDate).toBe(0)
+    expect(sum.services[0]).toMatchObject({ name: 'Amazon Lightsail', amount: 9.83 })
+    expect(sum.monthly.map((m) => m.charges)).toEqual([65.48, 9.83])
+    const c = creditSummary(snap, at, noTyped)
+    expect(c.chargesPerDay).toBeCloseTo(4.71, 2)
+    expect(c.monthlyCharges).toBeCloseTo(143.2, 0)
+    expect(c.chargesForecast).toBeCloseTo(9.83 + 4.71 * 29.08, 0)
+    // The rest of December less the A$75.33 of credits left, not AWS's A$242.62.
+    expect(c.payForecastFrom).toBe('credits')
+    expect(c.payForecast).toBeCloseTo(4.71 * 29.08 - 75.33, 0)
+    expect(c.runsOut).toBe('2026-12-17')
+  })
+  it('credits that expire mid-month only cover the days before', async () => {
+    const snap = await snapshot({ dailyUsd: 2, creditShare: 1 }, 1)
+    const c = creditSummary(snap, TODAY, { usd: 100, asOf: '2026-11-24', expires: '2026-11-27' })
+    // US$4 a day charged, US$2 of it covered lately: covered until the 27th (2.875 days left), then nothing.
+    expect(c.payForecast).toBeCloseTo(c.thisMonth.pay + 4 * 6.875 - 2 * 2.875, 0)
+  })
+  it('without credits the pay forecast stays AWS\'s', async () => {
+    const snap = await snapshot({ dailyUsd: 2 })
+    expect(creditSummary(snap, TODAY, noTyped).payForecast).toBe(summarise(snap, TODAY).forecast)
+  })
   it('warns once a month when credits run out within 30 days', async () => {
     const snap = await snapshot({ dailyUsd: 2, creditShare: 1, planCreditsUsd: 20 })
     const c = creditSummary(snap, TODAY, noTyped)
@@ -134,7 +173,7 @@ describe('credits', () => {
 })
 
 describe('alerts', () => {
-  const base = { currency: 'AUD' as const, spikeMin: 2, month: '2026-11', monthToDate: 85, lastMonth: 90, forecast: 110, forecastFrom: 'aws' as const, services: [], lightsail: [], daily: [], monthly: [], lastDay: null }
+  const base = { currency: 'AUD' as const, spikeMin: 2, month: '2026-11', monthToDate: 85, lastMonth: 90, forecast: 110, forecastFrom: 'aws' as const, services: [], lightsail: [], beforeCredits: true, daily: [], monthly: [], lastDay: null }
   it('sends each budget level once a month, and the forecast once', () => {
     const first = dueAlerts(base, 100, parseAlertState(''))
     expect(first.alerts.map((a) => a.key)).toEqual(['actual80', 'forecast'])

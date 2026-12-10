@@ -52,7 +52,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         </div>
         {owner && <Toolbar>
           {unsynced > 0 && <ActionButton action={connectServicesAction} label="Connect services" icon="link" busy="Queuing…" />}
-          <Popup label="New project" title="New project" icon="plus" primary>
+          <Popup label="New project" title="New project" icon="plus" primary hash="new">
             <ActionForm action={createProjectAction} submit="Create project" busy="Creating…">
               <div className="field"><label htmlFor="displayName">Name</label><input id="displayName" name="displayName" type="text" required maxLength={80} placeholder="Riverside shop" /></div>
               <div className="field"><label htmlFor="name">Short name</label><input id="name" name="name" type="text" maxLength={28} pattern="[a-z][a-z0-9\-]{1,27}" placeholder="riverside-shop" autoCapitalize="none" spellCheck={false} />

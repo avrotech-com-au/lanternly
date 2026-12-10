@@ -54,18 +54,19 @@ export function BackupsCard({ club, configured, busy, owner }: { club: Club; con
             {club.backupAlert === 'overdue' && <> <span className="badge warn">overdue</span></>}</p>
 
           {backups.length === 0 ? <p className="muted" style={{ marginBottom: 0 }}>No backups in the bucket yet.</p> : (
-            <div className="table-wrap" style={{ marginTop: 12 }}><table>
+            <div className="table-wrap" style={{ marginTop: 12 }}><table className="pc pc-tl">
               <thead><tr><th>Taken</th><th>What</th><th>Version</th><th>Size</th><th>Kept until</th><th></th></tr></thead>
               <tbody>{backups.map((b) => {
                 const [label, tone] = STATUS[b.status] ?? [b.status, '']
                 return (
                   <tr key={b.id}>
-                    <td>{fmtTime(b.startedAt)} {b.status !== 'ready' && <span className={`badge ${tone}`}>{label}</span>}</td>
-                    <td className="muted" title={b.error || b.note}>{KIND_LABELS[b.kind]}{b.status === 'failed' && b.error ? `: ${b.error.slice(0, 80)}` : ''}</td>
-                    <td><span className="mono" title={b.image}>{b.image ? versionLabelFor(club.kind, b.image) : '–'}</span></td>
-                    <td className="muted">{b.status === 'ready' ? (club.kind === 'postgres' ? fmtBytes(b.dbBytes) : club.kind === 'minio' ? `${b.fileCount} files (${fmtBytes(b.fileBytes)})` : `${fmtBytes(b.dbBytes)} + ${b.fileCount} files (${fmtBytes(b.fileBytes)})`) : '–'}</td>
-                    <td className="muted">{b.status === 'ready' ? (b.id === ready[0]?.id ? 'newest, always kept' : fmtTime(b.keepUntil)) : ''}</td>
-                    <td style={{ textAlign: 'right' }}>{owner && b.status === 'ready' && (
+                    <td className="pc-title">{fmtTime(b.startedAt)} {b.status !== 'ready' && <span className={`badge ${tone}`}>{label}</span>}</td>
+                    <td className="pc-break" aria-hidden="true" />
+                    <td className="muted pc-sub" title={b.error || b.note}>{KIND_LABELS[b.kind]}{b.status === 'failed' && b.error ? `: ${b.error.slice(0, 80)}` : ''}</td>
+                    <td className="pc-sub"><span className="mono" title={b.image}>{b.image ? versionLabelFor(club.kind, b.image) : '–'}</span></td>
+                    <td className="muted pc-sub">{b.status === 'ready' ? (club.kind === 'postgres' ? fmtBytes(b.dbBytes) : club.kind === 'minio' ? `${b.fileCount} files (${fmtBytes(b.fileBytes)})` : `${fmtBytes(b.dbBytes)} + ${b.fileCount} files (${fmtBytes(b.fileBytes)})`) : '–'}</td>
+                    <td className="muted pc-sub" data-label="Kept until">{b.status === 'ready' ? (b.id === ready[0]?.id ? 'newest, always kept' : fmtTime(b.keepUntil)) : ''}</td>
+                    <td className="pc-act" style={{ textAlign: 'right' }}>{owner && b.status === 'ready' && (
                       <Popup label="Restore…" title={`Backup of ${fmtTime(b.startedAt)}`} subtitle={versionLabelFor(club.kind, b.image)} panel>
                         <div className="grid cols-2">
                 <div>

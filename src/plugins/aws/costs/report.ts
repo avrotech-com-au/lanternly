@@ -30,16 +30,23 @@ export type CostSummary = {
   forecast: number
   /** Forecast from AWS, or our straight-line guess when AWS can't forecast yet. */
   forecastFrom: 'aws' | 'estimate'
+  /** By service and Lightsail part: charges before credits when `beforeCredits`, else after them. */
   services: Line[]
   lightsail: Line[]
-  daily: { day: string; amount: number }[]
-  monthly: { month: string; amount: number }[]
+  beforeCredits: boolean
+  /** What is paid (after credits) and what was charged (before them), each day and month. */
+  daily: { day: string; amount: number; charges: number }[]
+  monthly: { month: string; amount: number; charges: number }[]
   /** The last whole day (UTC) and the average of the 7 before it. */
   lastDay: { day: string; amount: number; averageBefore: number } | null
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 const ym = (iso: string) => iso.slice(0, 7)
+const isCredit = (k: string) => k === 'Credit'
+const isDiscount = (k: string) => /refund|discount/i.test(k)
+/** What a period charged before credits, refunds and discounts (its groups must be by record type). */
+const chargesOf = (p: CostPeriod) => p.total - Object.entries(p.groups).filter(([k]) => isCredit(k) || isDiscount(k)).reduce((a, [, v]) => a + v, 0)
 
 /** Which part of Lightsail a usage type is, from names like APS2-BundleUsage:8GB. */
 export function lightsailPart(usageType: string): string {
@@ -74,13 +81,15 @@ export function summarise(s: Snapshot, today = new Date(s.fetchedAt)): CostSumma
   const find = (list: CostPeriod[], key: string) => list.find((p) => ym(p.start) === key)
   const cur = find(s.raw.monthly, month)
   const last = find(s.raw.monthly, lastMonthKey)
-  const monthToDate = r2((cur?.total ?? 0) * rate)
+  // `monthly` is before credits in newer snapshots: what is paid then comes from the record types.
+  const paid = s.raw.chargesOnly && s.raw.recordTypes ? s.raw.recordTypes : s.raw.monthly
+  const monthToDate = r2((find(paid, month)?.total ?? 0) * rate)
   const daysInMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate()
   const elapsed = Math.max(1, today.getUTCDate() - 1 + today.getUTCHours() / 24)
   const forecastFrom = s.raw.forecastRest === null ? 'estimate' : 'aws'
   const forecast = s.raw.forecastRest === null ? r2((monthToDate / elapsed) * daysInMonth) : r2(monthToDate + s.raw.forecastRest * rate)
 
-  const daily = s.raw.daily.map((d) => ({ day: d.start, amount: r2(d.total * rate) }))
+  const daily = s.raw.daily.map((d) => ({ day: d.start, amount: r2(d.total * rate), charges: r2(chargesOf(d) * rate) }))
   const todayKey = today.toISOString().slice(0, 10)
   const whole = daily.filter((d) => d.day < todayKey)
   const lastDayRow = whole[whole.length - 1]
@@ -92,11 +101,12 @@ export function summarise(s: Snapshot, today = new Date(s.fetchedAt)): CostSumma
   const currency = s.currency ?? 'AUD'
   return {
     currency, spikeMin: spikeMinFor(currency, rate),
-    month, monthToDate, lastMonth: r2((last?.total ?? 0) * rate), forecast, forecastFrom,
+    month, monthToDate, lastMonth: r2((find(paid, lastMonthKey)?.total ?? 0) * rate), forecast, forecastFrom,
     services: lines(cur?.groups ?? {}, last?.groups ?? {}, rate),
     lightsail: lines(find(s.raw.lightsail, month)?.groups ?? {}, find(s.raw.lightsail, lastMonthKey)?.groups ?? {}, rate, lightsailPart),
+    beforeCredits: !!s.raw.chargesOnly,
     daily,
-    monthly: s.raw.monthly.map((m) => ({ month: ym(m.start), amount: r2(m.total * rate) })),
+    monthly: (s.raw.recordTypes ?? s.raw.monthly).map((m) => ({ month: ym(m.start), amount: r2(m.total * rate), charges: r2((s.raw.recordTypes ? chargesOf(m) : m.total) * rate) })),
     lastDay,
   }
 }
@@ -182,8 +192,16 @@ export type CreditSummary = {
   months: MonthPay[]
   thisMonth: MonthPay
   lastMonth: MonthPay
-  /** Forecast of the month's charges before credits (the main forecast is what you pay). */
+  /** This month's charges before credits: charged so far plus the rest at `chargesPerDay`. */
   chargesForecast: number
+  /** Charges before credits per day over the last 7 whole days (else this month so far). */
+  chargesPerDay: number
+  /** A whole month of charges at that pace: what AWS bills once the credits are gone. */
+  monthlyCharges: number
+  /** What you pay this month: with credits in play, the rest of the month's charges less the credits
+   *  that will cover them; otherwise AWS's forecast (or the straight line). */
+  payForecast: number
+  payForecastFrom: 'credits' | 'aws' | 'estimate'
   /** Credits left, in the snapshot currency; null when unknown. */
   left: number | null
   leftFrom: 'aws free plan' | 'typed' | null
@@ -200,9 +218,6 @@ export type CreditSummary = {
   /** Nothing to show: no credits this year, none left, no free tier. */
   none: boolean
 }
-
-const isCredit = (k: string) => k === 'Credit'
-const isDiscount = (k: string) => /refund|discount/i.test(k)
 
 function monthPay(p: CostPeriod, rate: number): MonthPay {
   let credits = 0, discounts = 0
@@ -244,8 +259,7 @@ export function creditSummary(s: Snapshot, today: Date, typed: TypedCredits): Cr
   const daysInMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate()
   const elapsed = Math.max(1, today.getUTCDate() - 1 + today.getUTCHours() / 24)
   const pay = summarise(s, today)
-  const offPerDay = (thisMonth.credits + thisMonth.discounts) / elapsed
-  const chargesForecast = r2(pay.forecast + thisMonth.credits + thisMonth.discounts + offPerDay * Math.max(0, daysInMonth - elapsed))
+  const daysLeft = Math.max(0, daysInMonth - elapsed)
 
   // Credits left: live from the AWS free plan, else the admin's typed balance less what was used since.
   const plan = s.credits?.plan
@@ -260,9 +274,11 @@ export function creditSummary(s: Snapshot, today: Date, typed: TypedCredits): Cr
   const whole = s.raw.daily.filter((d) => d.start < todayKey).slice(-7)
   const creditOf = (p: CostPeriod) => -Object.entries(p.groups).filter(([k]) => isCredit(k)).reduce((a, [, v]) => a + v, 0)
   const recent = whole.length ? whole.reduce((a, d) => a + creditOf(d), 0) / whole.length : 0
+  // Charges before credits per day. Not AWS's forecast: it forecasts charges as if no credits were
+  // applied and, on a young account, from too little history (it said US$5.50 a day against US$3.10).
+  const chargesPerDayUsd = whole.length ? whole.reduce((a, d) => a + chargesOf(d), 0) / whole.length : thisMonth.charges / rate / elapsed
   // No credits used lately (a balance typed before AWS applies it): assume they'll cover the day's charges.
-  const chargesPerDay = whole.length ? whole.reduce((a, d) => a + d.total + creditOf(d), 0) / whole.length : 0
-  const usePerDayUsd = recent > 0.005 ? recent : chargesPerDay
+  const usePerDayUsd = recent > 0.005 ? recent : chargesPerDayUsd
   let runsOut: string | null = null, runsOutWhy: CreditSummary['runsOutWhy'] = null
   if (leftUsd !== null && leftUsd > 0) {
     if (usePerDayUsd > 0) { runsOut = new Date(dayMs(todayKey) + Math.floor(leftUsd / usePerDayUsd) * DAY).toISOString().slice(0, 10); runsOutWhy = 'used up' }
@@ -273,11 +289,29 @@ export function creditSummary(s: Snapshot, today: Date, typed: TypedCredits): Cr
     .map((f) => ({ ...f, pct: Math.round((f.actual / f.limit) * 100), over: f.forecast > f.limit || f.actual > f.limit }))
     .sort((a, b) => Number(b.over) - Number(a.over) || b.pct - a.pct)
   const anyCredits = months.some((m) => m.credits > 0 || m.discounts > 0)
+  const none = !anyCredits && !leftUsd && !freeTier.length
+
+  const restCharges = chargesPerDayUsd * rate * daysLeft
+  const chargesForecast = r2(thisMonth.charges + restCharges)
+  let payForecast = pay.forecast, payForecastFrom: CreditSummary['payForecastFrom'] = pay.forecastFrom
+  if (anyCredits || leftUsd) {
+    let cover: number
+    if (leftUsd !== null) {
+      // Credits cover the charges until they're used up or expire, whichever is first.
+      const coverDays = expires ? Math.min(daysLeft, Math.max(0, (dayMs(expires) - today.getTime()) / DAY)) : daysLeft
+      // At the pace they've covered lately (the same pace as the run-out date), never more than the charges.
+      const coverPerDay = Math.min(chargesPerDayUsd, usePerDayUsd)
+      cover = Math.min(leftUsd * rate, coverPerDay * rate * coverDays)
+    } else cover = Math.min(restCharges, recent * rate * daysLeft) // balance unknown: they keep covering what they did lately
+    payForecast = r2(thisMonth.pay + Math.max(0, restCharges - cover))
+    payForecastFrom = 'credits'
+  }
   return {
     months, thisMonth, lastMonth, chargesForecast,
+    chargesPerDay: r2(chargesPerDayUsd * rate), monthlyCharges: r2(chargesPerDayUsd * rate * 365 / 12), payForecast, payForecastFrom,
     left: leftUsd === null ? null : r2(leftUsd * rate), leftFrom, leftAsOf, expires,
     usePerDay: r2(usePerDayUsd * rate), runsOut, runsOutWhy, freeTier, errors: s.credits?.errors ?? [],
-    none: !anyCredits && !leftUsd && !freeTier.length,
+    none,
   }
 }
 
@@ -309,9 +343,10 @@ export function isSpike(d: CostSummary['lastDay'], min = 2): boolean {
 /** The alerts due now, and the state to save once they're sent. */
 export function dueAlerts(sum: CostSummary, budget: number, prev: AlertState, credits?: CreditSummary, today = new Date(), locale = 'en-AU'): { alerts: CostAlert[]; state: AlertState } {
   const fmtMoney = (n: number) => money(n, sum.currency, locale)
+  const forecast = credits?.payForecast ?? sum.forecast
   const state: AlertState = prev.month === sum.month ? { ...prev, sent: [...prev.sent] } : { month: sum.month, sent: [], spikeDay: prev.spikeDay }
   const alerts: CostAlert[] = []
-  const tail = `\n\nThis month so far: ${fmtMoney(sum.monthToDate)}. Forecast for the month: ${fmtMoney(sum.forecast)}.${budget > 0 ? ` Budget: ${fmtMoney(budget)}.` : ''}\nThe deployer's Costs page shows where it goes.`
+  const tail = `\n\nThis month so far: ${fmtMoney(sum.monthToDate)}. Forecast for the month: ${fmtMoney(forecast)}.${budget > 0 ? ` Budget: ${fmtMoney(budget)}.` : ''}\nThe deployer's Costs page shows where it goes.`
   if (budget > 0) {
     const pct = (sum.monthToDate / budget) * 100
     const passed = ACTUAL_LEVELS.filter((l) => pct >= l && !state.sent.includes(`actual${l}`))
@@ -324,12 +359,12 @@ export function dueAlerts(sum: CostSummary, budget: number, prev: AlertState, cr
         text: `AWS has charged ${fmtMoney(sum.monthToDate)} so far this month, ${Math.round(pct)}% of the ${fmtMoney(budget)} budget.${tail}`,
       })
     }
-    if (sum.forecast > budget && !state.sent.includes('forecast') && !state.sent.includes('actual100')) {
+    if (forecast > budget && !state.sent.includes('forecast') && !state.sent.includes('actual100')) {
       state.sent.push('forecast')
       alerts.push({
         key: 'forecast',
-        subject: `AWS spend is heading over budget (forecast ${fmtMoney(sum.forecast)})`,
-        text: `At the current rate this month's AWS bill will be about ${fmtMoney(sum.forecast)}, over the ${fmtMoney(budget)} budget.${tail}`,
+        subject: `AWS spend is heading over budget (forecast ${fmtMoney(forecast)})`,
+        text: `At the current rate this month's AWS bill will be about ${fmtMoney(forecast)}, over the ${fmtMoney(budget)} budget.${tail}`,
       })
     }
   }
@@ -339,7 +374,7 @@ export function dueAlerts(sum: CostSummary, budget: number, prev: AlertState, cr
     alerts.push({
       key: 'credits',
       subject: credits.runsOutWhy === 'expires' ? `AWS credits expire on ${credits.runsOut}` : `AWS credits run out around ${credits.runsOut}`,
-      text: `About ${fmtMoney(credits.left)} of AWS credits is left${credits.runsOutWhy === 'expires' ? `, and they expire on ${credits.runsOut}` : `, used at about ${fmtMoney(credits.usePerDay)} a day, so they last until about ${credits.runsOut}`}. After that AWS charges the card for everything: about ${fmtMoney(credits.chargesForecast)} a month at the current rate.${tail}`,
+      text: `About ${fmtMoney(credits.left)} of AWS credits is left${credits.runsOutWhy === 'expires' ? `, and they expire on ${credits.runsOut}` : `, used at about ${fmtMoney(credits.usePerDay)} a day, so they last until about ${credits.runsOut}`}. After that AWS charges the card for everything: about ${fmtMoney(credits.monthlyCharges)} a month at the last week's pace.${tail}`,
     })
   }
   if (sum.lastDay && isSpike(sum.lastDay, sum.spikeMin) && state.spikeDay !== sum.lastDay.day) {
