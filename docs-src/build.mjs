@@ -20,7 +20,7 @@ export const NAV = [
   { group: 'Get started', items: ['index', 'quick-start', 'install', 'concepts'] },
   { group: 'Run things', items: ['servers', 'github-apps', 'docker-images', 'postgres', 's3-storage', 'domains'] },
   { group: 'Keep it safe', items: ['backups', 'monitoring', 'people', 'security'] },
-  { group: 'Configure', items: ['settings', 'plugins', 'aws', 'configuration'] },
+  { group: 'Configure', items: ['settings', 'plugins', 'aws', 'railway', 'synergy-wholesale', 'configuration'] },
   { group: 'Help', items: ['upgrading', 'troubleshooting', 'contributing'] },
 ]
 

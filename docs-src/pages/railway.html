@@ -1,0 +1,55 @@
+<!-- title: Railway plugin | desc: The read-only Railway plugin follows the Railway projects and environments you pick: deploy status on Monitoring, a Railway page with deployments, logs and usage, and costs with a month-end projection. -->
+<p class="lead">Already host some things on Railway? The Railway plugin brings them into the same console as everything else: their deploy status on <strong>Monitoring</strong>, a <strong>Railway</strong> page with each service's deployments, logs and usage, and what Railway charges on <strong>Costs</strong>. It only ever reads. Nothing in Lanternly can change, deploy or delete anything on Railway.</p>
+
+<figure class="shot"><img src="../screenshots/railway.png" alt="The Railway page: a tree of projects and environments on the left, a list of services with their deploy status on the right" loading="lazy" width="1600"><figcaption>Observe → Railway, in practice mode: projects and environments on the left, every followed service on the right, problems first.</figcaption></figure>
+
+<h2>Turn it on and connect</h2>
+<ol class="steps">
+<li><strong>Settings → Plugins → Manage plugins → Railway → Turn on.</strong> It's off on a new install.</li>
+<li>On railway.com, open your account menu → <strong>Account settings → Tokens</strong>. Under <strong>Create token</strong>, name it (for example <code>lanternly</code>) and pick your <strong>workspace</strong> (not "No workspace"). Copy the token; Railway shows it once.</li>
+<li>Back in Lanternly, <strong>Settings → Plugins → Railway</strong>, paste it into <strong>Workspace token</strong> and press <strong>Connect</strong>. <strong>Test the token</strong> reads the workspace name and plan to check it works.</li>
+<li>Under <strong>Projects and environments to follow</strong>, tick the projects to watch and, in each, the environments to read. Save.</li>
+</ol>
+<div class="note"><b class="t">Why a workspace token can still be safe here</b><p>Railway has no read-only tokens, so Lanternly keeps itself to reading. <code>src/plugins/railway/client.ts</code> is the only code that talks to Railway. It only sends a fixed list of named GraphQL queries and refuses any document that isn't a plain query, and the tests check both that and that no other file calls Railway. The token is stored encrypted with the other secrets and only ever sent to Railway. A refused token (401 or 403) is marked on the page and owners get one email.</p></div>
+
+<h2>Projects and environments</h2>
+<p>Each followed project reads the environments you ticked. If you tick none, production is used (or the first environment that isn't a PR preview). Per project you can also tick:</p>
+<ul>
+<li><strong>Follow new environments automatically</strong>, for teams that make an environment per client or per feature.</li>
+<li><strong>Include PR previews</strong>, off by default. Previews come and go quickly, so they stay hidden on the Railway page until you show them.</li>
+</ul>
+<p>Each project can also be linked to a Lanternly project, so operators and viewers who can see that project see its Railway services too. Otherwise only owners see it. Projects you don't follow still count in the workspace total, as "Other projects".</p>
+
+<h2>Monitoring</h2>
+<p>Every 5 minutes each followed environment is read. Monitoring gets one group per Railway project with a row per service and Railway's own deploy status: Deployed, Building, Failed, Crashed, Sleeping and so on. Services with a web address (custom domain first) are also checked like any other site: up or down, speed and certificate expiry.</p>
+<p>An address that's already on Monitoring, because you added it by hand or it's one of your Lanternly services, is never taken over. Railway links to that row and leaves its name, labels and key alone.</p>
+<p>Optional emails go to the Monitoring alert people when a deploy fails or crashes and when it's fixed. Only settled statuses count, so a build in progress never sends anything.</p>
+
+<h2>The Railway page</h2>
+<p><strong>Observe → Railway</strong> shows a tree of followed projects and environments on the left (a red dot means a failed or crashed deploy, or a web address that's down, with each project's cost this period) and one list of services on the right, problems first. Filter by <strong>All</strong>, <strong>Problems</strong> or <strong>With a web address</strong>, or find a service by name.</p>
+<p>Each service opens a page with four tabs:</p>
+<div class="table"><table>
+<tr><th>Tab</th><th>What it shows</th></tr>
+<tr><td>Overview</td><td>The deploy status, the latest change (commit message, branch, commit) and the web address.</td></tr>
+<tr><td>Deployments</td><td>The last 20 deployments with their status and commit messages.</td></tr>
+<tr><td>Logs</td><td>Deploy, build or HTTP logs of a deployment you pick: the last 500 lines, with level and text filters, <strong>Follow</strong> (reads again every 5 seconds) and <strong>Download</strong>.</td></tr>
+<tr><td>Usage</td><td>CPU, memory and data out over the last 24 hours.</td></tr>
+</table></div>
+
+<figure class="shot"><img src="../screenshots/railway-logs.png" alt="A Railway service's Logs tab, with secrets in the log lines shown as dots" loading="lazy" width="1600"><figcaption>The Logs tab. The database password and the secret setting are blanked before the lines leave the server.</figcaption></figure>
+
+<p>Logs are read from Railway when you look at them and never stored. Before a line leaves the server, <code>src/plugins/railway/mask.ts</code> blanks out passwords in URLs, bearer tokens, JWTs and <code>SECRET=</code>-style values. Reading logs is recorded in the access log.</p>
+
+<h2>Costs</h2>
+<p>Every hour the plugin reads the billed amount and billing period, usage per project and Railway's own estimate. <strong>Costs</strong> gets a Railway section:</p>
+<ul>
+<li>Usage is priced at Railway's list prices (CPU, memory, volumes and backups, network out) and scaled to the billed amount when Railway shares it.</li>
+<li>The month-end projection follows the last week's pace from the plugin's own readings, else a straight line, else Railway's estimate.</li>
+<li>The bill is the larger of the plan's included usage (Pro US$20, Hobby US$5) and the projected usage. The plan comes from Railway, or you set it.</li>
+<li>Money is shown in the currency and rate picked on the Costs page (see <a href="aws.html#show-money-in-your-currency">Show money in your currency</a>). With two hosting plugins on, Costs adds an <strong>All hosting</strong> total.</li>
+<li>A monthly budget sends alerts at 50%, 80% and 100%, when the projection goes over, and on a day that costs more than twice the week before.</li>
+</ul>
+
+<h2>Turning it off</h2>
+<p>Turning the plugin off hides the Railway page, its Costs section and its Monitoring rows, and stops its timers. <code>DEPLOYER_RAILWAY=off</code> stops the timers without turning it off. In practice mode (<code>DEPLOYER_FAKE_ENGINE=1</code>) any token works and made-up projects are shown, as in the pictures here.</p>
+<p>Code: <code>src/plugins/railway/</code>. Tests: <code>tests/plugins/railway/</code>.</p>

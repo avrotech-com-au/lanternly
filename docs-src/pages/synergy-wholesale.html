@@ -1,0 +1,44 @@
+<!-- title: Synergy Wholesale plugin | desc: The read-only Synergy Wholesale plugin shows a reseller account on one page: balance, monthly costs, what falls due, domains, email accounts, hosting, SSL and Microsoft 365, with renewal and balance alerts. -->
+<p class="lead">For resellers on <a href="https://synergywholesale.com/">Synergy Wholesale</a>, the Australian domain and hosting wholesaler. The plugin shows the whole account on one page: the prepaid balance and when it runs out, what everything costs a month, what falls due next, and every domain, mailbox, hosting service, SSL certificate and Microsoft 365 licence. It only ever reads. Nothing in Lanternly registers, renews or changes anything at Synergy.</p>
+
+<figure class="shot"><img src="../screenshots/synergy-top.png" alt="The Synergy Wholesale page: things that need a look, the balance, monthly cost and what falls due, then costs by service" loading="lazy" width="1600"><figcaption>Observe → Synergy Wholesale, in practice mode.</figcaption></figure>
+
+<h2>Turn it on and connect</h2>
+<ol class="steps">
+<li><strong>Settings → Plugins → Manage plugins → Synergy Wholesale → Turn on.</strong> It's off on a new install.</li>
+<li>In Synergy, open <strong>Account Functions → API Information</strong>. Add the public IP address of the machine that runs the Lanternly console and save. Synergy only answers addresses on that list.</li>
+<li>On the same page, copy your <strong>Reseller ID</strong> and <strong>API key</strong>.</li>
+<li>In Lanternly, <strong>Settings → Plugins → Synergy Wholesale</strong>, paste both and press <strong>Connect</strong>.</li>
+</ol>
+<div class="note"><b class="t">Read only by design</b><p>A Synergy API key can do everything on the account, so <code>src/plugins/synergy/client.ts</code> is the only code that calls the API and it only sends commands on its <code>COMMANDS</code> list: balance, domains, domain prices, hosting, hosting packages, SSL certificates and prices, Microsoft 365 clients and subscriptions, and mail forwards. Domain EPP codes, contacts, mailbox passwords and certificate files are dropped as soon as an answer is read. Tests check the list and that no other file calls Synergy. The key is stored encrypted.</p></div>
+
+<h2>The Synergy Wholesale page</h2>
+<ul>
+<li><strong>Needs a look</strong>: expired domains, domains about to expire without auto-renew, nearly full or suspended mailboxes, certificates about to run out.</li>
+<li><strong>Balance</strong> and the date to top up by, <strong>a month</strong> for all services, and <strong>what falls due</strong> in the next 30 days and 12 months.</li>
+<li><strong>Costs by service</strong>: domains, email accounts, hosting, SSL certificates and Microsoft 365, a month ex and incl. GST, and a year.</li>
+<li><strong>What falls due</strong>, month by month, with every renewal Synergy will take from the balance.</li>
+<li>Tables of <strong>domains</strong> (expiry, auto-renew, mailboxes, status, which Lanternly service uses it, renewal price), <strong>email accounts</strong> grouped by domain (plan, space used, cost), <strong>hosting</strong>, <strong>SSL certificates</strong> and <strong>Microsoft 365</strong> licences.</li>
+</ul>
+<p>A search box finds a domain or mailbox anywhere on the page.</p>
+
+<h2>How prices are counted</h2>
+<ul>
+<li>Hosting and email package prices are counted as monthly; domain and SSL prices as yearly, shown as a month's share.</li>
+<li>Synergy has no command that lists mailboxes, so each email hosting service is one mailbox (its username is the address), priced by its package. Forwarders and aliases cost nothing and aren't listed.</li>
+<li>Prices are taken as ex GST and 10% is added, unless the setting says Synergy's prices already include it. Check one price against an invoice from Synergy once.</li>
+</ul>
+
+<h2>Alerts</h2>
+<p>A reading is kept every 6 hours. Alerts go to the Monitoring alert people, once each (what's already wrong at the first reading isn't emailed). Each kind can be turned off in the plugin's settings:</p>
+<ul>
+<li>A domain without auto-renew 60, 30, 14 and 3 days before it expires, and when it expires.</li>
+<li>The balance not covering what falls due within the days you set (30 by default), and the month going over the budget.</li>
+<li>An SSL certificate within 30 days of expiring.</li>
+<li>A mailbox or hosting service suspended or 90% full.</li>
+</ul>
+<p>A refused login is marked on the page and owners get one email. Costs gets a Synergy section, counted in <strong>All hosting</strong>, and Monitoring shows owners what needs a look.</p>
+
+<h2>Turning it off</h2>
+<p>Turning the plugin off hides its page and its Costs section and stops its timer. <code>DEPLOYER_SYNERGY=off</code> stops the timer without turning it off. In practice mode (<code>DEPLOYER_FAKE_ENGINE=1</code>) a made-up account is shown, as in the picture here.</p>
+<p>Code: <code>src/plugins/synergy/</code>. Tests: <code>tests/plugins/synergy/</code>.</p>
